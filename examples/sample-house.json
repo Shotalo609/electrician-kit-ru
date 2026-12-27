@@ -1,0 +1,35 @@
+{
+  "order_id": "2026-002",
+  "slug": "dom-1etazh",
+  "date": "2026-12-27",
+  "voltage_v": 230,
+  "object": {
+    "region": "Свердловская область",
+    "city": "Екатеринбург",
+    "address": "[Адрес объекта]",
+    "type": "Частный дом, 1 этаж"
+  },
+  "points": [
+    {"room": "Кухня", "name": "Розетки кухня (группа 1)", "type": "kitchen_socket", "power_w": 3500, "length_m": 12},
+    {"room": "Кухня", "name": "Варочная панель", "type": "cooktop", "power_w": 7000, "length_m": 8},
+    {"room": "Кухня", "name": "Духовой шкаф", "type": "oven", "power_w": 3500, "length_m": 8},
+    {"room": "Кухня", "name": "Посудомоечная машина", "type": "dishwasher", "power_w": 1800, "length_m": 7},
+    {"room": "Кухня", "name": "Холодильник", "type": "fridge", "power_w": 300, "length_m": 6},
+    {"room": "Кухня", "name": "Освещение кухня", "type": "lighting", "power_w": 200, "length_m": 10},
+
+    {"room": "Гостиная", "name": "Розетки гостиная", "type": "socket", "power_w": 2500, "length_m": 15},
+    {"room": "Гостиная", "name": "Кондиционер гостиная", "type": "ac", "power_w": 1200, "length_m": 10},
+    {"room": "Гостиная", "name": "Освещение гостиная", "type": "lighting", "power_w": 250, "length_m": 12},
+
+    {"room": "Спальня", "name": "Розетки спальня", "type": "socket", "power_w": 2000, "length_m": 14},
+    {"room": "Спальня", "name": "Кондиционер спальня", "type": "ac", "power_w": 900, "length_m": 11},
+    {"room": "Спальня", "name": "Освещение спальня", "type": "lighting", "power_w": 150, "length_m": 10},
+
+    {"room": "Ванная", "name": "Розетки ванная", "type": "bathroom", "power_w": 2200, "length_m": 9},
+    {"room": "Ванная", "name": "Водонагреватель", "type": "water_heater", "power_w": 2000, "length_m": 6},
+    {"room": "Ванная", "name": "Освещение ванная", "type": "lighting", "power_w": 100, "length_m": 7},
+
+    {"room": "Прихожая", "name": "Освещение прихожая", "type": "lighting", "power_w": 100, "length_m": 8},
+    {"room": "Прихожая", "name": "Стиральная машина", "type": "washing_machine", "power_w": 2200, "length_m": 9}
+  ]
+}
