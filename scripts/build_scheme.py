@@ -82,7 +82,39 @@ def pick_cable(breaker_a: int, current_a: float) -> float:
     return CABLE_SECTIONS[-1]
 
 
-def calc_line(point: dict, voltage: int) -> dict:
+DEFAULT_LENGTH_BY_TYPE = {
+    "lighting": 12,
+    "socket": 15,
+    "kitchen_socket": 12,
+    "bathroom": 10,
+    "ac": 10,
+    "water_heater": 8,
+    "washing_machine": 8,
+    "dishwasher": 8,
+    "fridge": 6,
+    "oven": 8,
+    "cooktop": 8,
+    "electric_stove": 10,
+    "floor_heating": 15,
+    "other": 12,
+}
+
+
+def estimate_length_m(point: dict, room_area_m2: float | None) -> tuple[float, str]:
+    """Estimate cable length. If length given, use it. Else rough estimate."""
+    if point.get("length_m"):
+        return float(point["length_m"]), "указана"
+    ptype = str(ensure(point.get("type"), "other")).lower()
+    base = float(DEFAULT_LENGTH_BY_TYPE.get(ptype, 12))
+    # rough adjustment by room area: +1m per 5 m2 above 10
+    if room_area_m2 and room_area_m2 > 10:
+        base += (room_area_m2 - 10) / 5
+    # reserve for loops/connection/panel route
+    base += 3
+    return round(base, 1), "оценка"
+
+
+def calc_line(point: dict, voltage: int, room_area_m2: float | None = None) -> dict:
     ptype = str(ensure(point.get("type"), "other")).lower()
     defaults = DEFAULT_BY_TYPE.get(ptype, DEFAULT_BY_TYPE["other"])
     power_w = float(ensure(point.get("power_w"), 0) or 0)
@@ -90,7 +122,7 @@ def calc_line(point: dict, voltage: int) -> dict:
     voltage = int(ensure(point.get("voltage_v"), voltage) or voltage)
     current_a = power_w / (voltage * cos_phi) if power_w > 0 else 0.0
 
-    # стартуем с типового решения, потом ужесточаем по току
+    # start with typical solution, then tighten by current
     cable = float(defaults["cable"])
     breaker = int(defaults["breaker"])
     notes = []
@@ -107,26 +139,28 @@ def calc_line(point: dict, voltage: int) -> dict:
     else:
         notes.append("[ПРОВЕРИТЬ] мощность не указана, выбрано типовое решение")
 
-    # проверка совместимости кабель/автомат
+    # cable/breaker compatibility
     if CABLE_MAX_BREAKER.get(cable, 0) < breaker:
-        # поднимаем сечение
         for s in CABLE_SECTIONS:
             if CABLE_MAX_BREAKER[s] >= breaker:
                 cable = s
                 notes.append("сечение поднято для соответствия автомату")
                 break
 
-    # особые пометки
+    # length
+    length_m, length_src = estimate_length_m(point, room_area_m2)
+    if length_src == "оценка":
+        notes.append("длина кабеля оценочная (уточнить по трассе)")
+
+    # special notes
     if ptype in ("cooktop", "electric_stove") and power_w >= 7000:
         notes.append("[ПРОВЕРИТЬ] большая мощность: проверить возможность 1Ф/3Ф подключения и ввод")
     if current_a > 32 and voltage == 230:
         notes.append("[ПРОВЕРИТЬ] ток > 32А на 1Ф: проверить ввод, сечение и способ прокладки")
     if ptype in ("bathroom",):
         notes.append("влажная зона: требуется защита УЗО/дифавтомат")
-    if point.get("length_m"):
-        length_m = float(point["length_m"])
-        if length_m > 25 and cable <= 2.5:
-            notes.append("[ПРОВЕРИТЬ] длинная линия: проверить падение напряжения")
+    if length_m > 25 and cable <= 2.5:
+        notes.append("[ПРОВЕРИТЬ] длинная линия: проверить падение напряжения")
 
     return {
         "type": ptype,
@@ -142,7 +176,8 @@ def calc_line(point: dict, voltage: int) -> dict:
         "cable_type": ensure(point.get("cable_type"), "ВВГнг(А)-LS"),
         "rcd": ensure(point.get("rcd"), defaults["rcd"]),
         "rcd_type": ensure(point.get("rcd_type"), defaults["rcd_type"]),
-        "length_m": ensure(point.get("length_m"), ""),
+        "length_m": length_m,
+        "length_src": length_src,
         "note": "; ".join(notes),
     }
 
@@ -161,16 +196,25 @@ def main() -> None:
     out_dir = Path(args.out) / f"{order_id}-{slug}"
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    rooms_meta = {r.get("name"): r for r in data.get("rooms", []) if r.get("name")}
+    reserve_pct = float(ensure(data.get("reserve_pct"), 10) or 10)
     points = data.get("points", [])
     lines = []
     for i, p in enumerate(points, 1):
-        line = calc_line(p, voltage)
+        room_name = ensure(p.get("room"), "")
+        room_area = None
+        if room_name in rooms_meta:
+            room_area = rooms_meta[room_name].get("area_m2")
+        if p.get("room_area_m2"):
+            room_area = p.get("room_area_m2")
+        room_area = float(room_area) if room_area else None
+        line = calc_line(p, voltage, room_area_m2=room_area)
         line["line_no"] = f"L{i}"
         lines.append(line)
 
     # scheme.csv
     csv_path = out_dir / "scheme.csv"
-    headers = ["line_no","room","name","type","power_w","voltage_v","current_a","cable_type","cable_mm2","breaker_a","breaker_curve","rcd","rcd_type","length_m","note"]
+    headers = ["line_no","room","name","type","power_w","voltage_v","current_a","cable_type","cable_mm2","breaker_a","breaker_curve","rcd","rcd_type","length_m","length_src","note"]
     import csv
     with csv_path.open("w", encoding="utf-8", newline="") as f:
         w = csv.DictWriter(f, fieldnames=headers)
@@ -189,10 +233,10 @@ def main() -> None:
     md.append("")
     md.append("## Линии")
     md.append("")
-    md.append("| № | Комната | Прибор/линия | Мощность, Вт | Ток, А | Кабель | Сечение, мм² | Автомат | УЗО/диф | Примечание |")
-    md.append("|---|---|---|---:|---:|---|---:|---|---|---|")
+    md.append("| № | Комната | Прибор/линия | Мощность, Вт | Ток, А | Кабель | Сечение, мм² | Длина, м | Автомат | УЗО/диф | Примечание |")
+    md.append("|---|---|---|---:|---:|---|---:|---:|---|---|---|")
     for ln in lines:
-        md.append(f"| {ln['line_no']} | {ln['room']} | {ln['name']} | {ln['power_w']:g} | {ln['current_a']} | {ln['cable_type']} | {ln['cable_mm2']:g} | {ln['breaker_curve']}{ln['breaker_a']} | {ln['rcd']} ({ln['rcd_type']}) | {ln['note']} |")
+        md.append(f"| {ln['line_no']} | {ln['room']} | {ln['name']} | {ln['power_w']:g} | {ln['current_a']} | {ln['cable_type']} | {ln['cable_mm2']:g} | {ln['length_m']:g} ({ln['length_src']}) | {ln['breaker_curve']}{ln['breaker_a']} | {ln['rcd']} ({ln['rcd_type']}) | {ln['note']} |")
     md.append("")
     md.append("## По комнатам (для монтажа)")
     md.append("")
@@ -212,19 +256,26 @@ def main() -> None:
         md.append("")
     md.append("## Итоги по материалам (ориентир)")
     md.append("")
-    # simple totals
     from collections import Counter
     cable_counts = Counter()
+    cable_meters = Counter()
     breaker_counts = Counter()
     for ln in lines:
-        cable_counts[(ln['cable_type'], ln['cable_mm2'])] += 1
+        key = (ln['cable_type'], ln['cable_mm2'])
+        cable_counts[key] += 1
+        cable_meters[key] += float(ln.get('length_m') or 0)
         breaker_counts[(ln['breaker_curve'], ln['breaker_a'], 1)] += 1
-    md.append("### Кабели (количество линий)")
+
+    md.append("### Кабели (метраж для закупки)")
     md.append("")
-    md.append("| Кабель | Сечение, мм² | Линий |")
-    md.append("|---|---:|---:|")
+    md.append(f"Запас: {reserve_pct:g}% (оценка).")
+    md.append("")
+    md.append("| Кабель | Маркировка | Сечение, мм² | Линий | Длина, м | Длина с запасом, м |")
+    md.append("|---|---|---:|---:|---:|---:|")
     for (ctype, cmm), cnt in sorted(cable_counts.items(), key=lambda x: x[0][1]):
-        md.append(f"| {ctype} | {cmm:g} | {cnt} |")
+        meters = round(cable_meters[(ctype, cmm)], 1)
+        meters_r = math.ceil(meters * (1 + reserve_pct/100))
+        md.append(f"| {ctype} | {ctype} 3x{cmm:g} | {cmm:g} | {cnt} | {meters:g} | {meters_r} |")
     md.append("")
     md.append("### Автоматы")
     md.append("")
@@ -237,6 +288,7 @@ def main() -> None:
     md.append("")
     md.append("- Расчёт тока: I = P / (U × cosφ), напряжение 230 В (если не указано иное).")
     md.append("- Сечения подобраны по типовым бытовым соответствиям медного кабеля и выбранному автомату (консервативный ориентир).")
+    md.append(f"- Длина кабеля: если не задана, оценена по типу точки/площади комнаты + запас на трассу; к итогу добавлен запас {reserve_pct:g}%. Перед закупкой уточнить по фактической трассе.")
     md.append("- Для влажных зон/мощных потребителей предусмотрена защита УЗО/дифавтоматом (проверить тип и уставку).")
     md.append("- Перед монтажом обязательно проверить: фактическую мощность приборов, длину линий, способ прокладки, падение напряжения, селективность и требования актуальных норм РФ (ПУЭ, профильные СП/ГОСТ).")
     md.append("- Строки с пометкой [ПРОВЕРИТЬ] требуют ручного подтверждения.")
@@ -265,7 +317,9 @@ def main() -> None:
         for (curve, rating, _), cnt in sorted(breaker_counts.items(), key=lambda x: x[0][1]):
             w.writerow(["breaker", f"Автомат {curve}{rating}", f"{curve}{rating} 1P", cnt, "шт", ""])
         for (ctype, cmm), cnt in sorted(cable_counts.items(), key=lambda x: x[0][1]):
-            w.writerow(["cable", f"Кабель {ctype}", f"3x{cmm:g}", cnt, "линий", "длину уточнить по замеру"])
+            meters = round(cable_meters[(ctype, cmm)], 1)
+            meters_r = math.ceil(meters * (1 + reserve_pct/100))
+            w.writerow(["cable", f"Кабель {ctype}", f"3x{cmm:g}", meters_r, "м", f"линий: {cnt}, расчёт: {meters:g} м + запас {reserve_pct:g}%"])
 
     # save input
     (out_dir / "input.json").write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

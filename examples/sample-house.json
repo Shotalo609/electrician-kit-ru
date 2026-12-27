@@ -3,6 +3,7 @@
   "slug": "dom-1etazh",
   "date": "2026-12-27",
   "voltage_v": 230,
+  "reserve_pct": 10,
   "object": {
     "region": "Свердловская область",
     "city": "Екатеринбург",
