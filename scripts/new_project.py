@@ -34,6 +34,15 @@ def ensure(value: object, default: str = "[НЕ УКАЗАНО]") -> str:
     return str(value)
 
 
+def safe_name(value: str, default: str) -> str:
+    """Оставляет безопасное имя для папки (без переходов по путям)."""
+    import re
+    v = ensure(value, default)
+    v = v.strip().replace("\\", "/").split("/")[-1]
+    v = re.sub(r"[^A-Za-z0-9._\-А-Яа-яЁё]+", "-", v).strip("-._")
+    return v or default
+
+
 def money(value: object) -> float:
     try:
         return float(value)
@@ -69,8 +78,8 @@ def main() -> None:
 
     data = load_json(Path(args.input))
     out_root = Path(args.out)
-    order_id = ensure(data.get("order_id"), datetime.now().strftime("%Y%m%d-%H%M%S"))
-    slug = ensure(data.get("slug"), "zakaz")
+    order_id = safe_name(data.get("order_id"), datetime.now().strftime("%Y%m%d-%H%M%S"))
+    slug = safe_name(data.get("slug"), "zakaz")
     order_dir = out_root / f"{order_id}-{slug}"
     order_dir.mkdir(parents=True, exist_ok=True)
 
