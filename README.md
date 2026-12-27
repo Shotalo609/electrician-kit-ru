@@ -21,6 +21,7 @@
 - `templates/panel/` — шаблон спецификации электрощита и линий
 - `templates/kit/` — шаблон комплекта документов на заказ
 - `docs/norms-checklist.md` — чек-лист проверки по нормам/безопасности
+- `docs/norms-rf-summary.md` — сводка нормативной базы РФ (ПУЭ, СП, ГОСТ)
 - `docs/how-to-use-with-ai.md` — как использовать с ИИ-агентом
 - `data/regions-rf.csv` — список регионов РФ
 - `data/price-template.csv` — шаблон прайса
