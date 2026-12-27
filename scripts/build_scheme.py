@@ -739,6 +739,317 @@ def render_panel_md(obj: dict, lines: list[dict], input_voltage: int, input_phas
     return "\n".join(ps) + "\n"
 
 
+
+
+def esc_html(s) -> str:
+    return str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+
+
+def render_panel_svg(lines: list[dict], panel_plan: dict, obj: dict) -> str:
+    groups = panel_plan.get("groups", [])
+    # Layout constants
+    margin = 30
+    col_w = 260
+    group_gap = 30
+    line_h = 28
+    header_h = 120
+    group_header_h = 54
+    footer_h = 30
+
+    # Precompute group heights
+    group_heights = []
+    for g in groups:
+        n = max(1, len(g.get("lines", [])))
+        group_heights.append(group_header_h + n * line_h + 20)
+
+    # Two columns layout if many groups
+    cols = 1 if len(groups) <= 3 else 2
+    col_groups: list[list[dict]] = [[] for _ in range(cols)]
+    col_heights = [0 for _ in range(cols)]
+    for idx, g in enumerate(groups):
+        # put into shorter column
+        c = 0 if col_heights[0] <= col_heights[1] else 1
+        if cols == 1:
+            c = 0
+        col_groups[c].append((g, group_heights[idx]))
+        col_heights[c] += group_heights[idx] + group_gap
+
+    content_h = max(col_heights) if col_heights else 100
+    width = margin * 2 + cols * col_w + (cols - 1) * group_gap
+    height = margin + header_h + content_h + footer_h + margin
+
+    out = []
+    out.append(f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">')
+    out.append('<style>')
+    out.append('  text { font-family: Arial, sans-serif; fill: #111; }')
+    out.append('  .title { font-size: 16px; font-weight: bold; }')
+    out.append('  .sub { font-size: 11px; fill: #444; }')
+    out.append('  .label { font-size: 11px; }')
+    out.append('  .small { font-size: 10px; fill: #333; }')
+    out.append('  .box { fill: #fff; stroke: #222; stroke-width: 1.2; }')
+    out.append('  .rcd { fill: #eef6ff; stroke: #225; stroke-width: 1.2; }')
+    out.append('  .linebox { fill: #f9f9f9; stroke: #555; stroke-width: 1; }')
+    out.append('  .wire { stroke: #222; stroke-width: 1.2; fill: none; }')
+    out.append('</style>')
+    out.append(f'<rect x="0" y="0" width="{width}" height="{height}" fill="#ffffff"/>')
+
+    # Title
+    title = "Однолинейная схема щита (черновик)"
+    addr = ", ".join([str(x) for x in [obj.get("region"), obj.get("city"), obj.get("address")] if x])
+    out.append(f'<text x="{margin}" y="{margin+18}" class="title">{esc_html(title)}</text>')
+    out.append(f'<text x="{margin}" y="{margin+36}" class="sub">{esc_html(addr)}</text>')
+    in_a = panel_plan.get("suggested_input_breaker_a", "?")
+    in_p = panel_plan.get("suggested_input_breaker_poles", "?")
+    demand = panel_plan.get("demand_current_a", "?")
+    out.append(f'<text x="{margin}" y="{margin+52}" class="sub">Вводной автомат (черновик): {esc_html(in_a)}A {esc_html(in_p)}P, расчётная нагрузка ~{esc_html(demand)} А [ПРОВЕРИТЬ]</text>')
+
+    # Input breaker box
+    ib_x = margin
+    ib_y = margin + 68
+    ib_w = 220
+    ib_h = 34
+    out.append(f'<rect x="{ib_x}" y="{ib_y}" width="{ib_w}" height="{ib_h}" class="box" rx="4"/>')
+    out.append(f'<text x="{ib_x+10}" y="{ib_y+21}" class="label">QF вводной: {esc_html(in_a)}A {esc_html(in_p)}P</text>')
+
+    # Bus line
+    bus_y = ib_y + ib_h + 18
+    bus_x1 = margin + 20
+    bus_x2 = width - margin - 20
+    out.append(f'<line x1="{ib_x+40}" y1="{ib_y+ib_h}" x2="{ib_x+40}" y2="{bus_y}" class="wire"/>')
+    out.append(f'<line x1="{bus_x1}" y1="{bus_y}" x2="{bus_x2}" y2="{bus_y}" class="wire"/>')
+    out.append(f'<text x="{bus_x2-60}" y="{bus_y-5}" class="small">шина/группы</text>')
+
+    # Groups
+    line_map = {ln.get("line_no"): ln for ln in lines}
+    for col_idx in range(cols):
+        x0 = margin + col_idx * (col_w + group_gap)
+        y = bus_y + 18
+        for g, gh in col_groups[col_idx]:
+            # drop from bus
+            cx = x0 + 20
+            out.append(f'<line x1="{cx}" y1="{bus_y}" x2="{cx}" y2="{y}" class="wire"/>')
+            # RCD box
+            rcd_h = 30
+            out.append(f'<rect x="{x0}" y="{y}" width="{col_w-10}" height="{rcd_h}" class="rcd" rx="4"/>')
+            gtxt = f"{g.get('group_id')} УЗО/диф {g.get('rcd')} тип {g.get('rcd_type')} {g.get('suggested_rcd_a')}A {g.get('poles')}P"
+            out.append(f'<text x="{x0+8}" y="{y+19}" class="small">{esc_html(gtxt)}</text>')
+            y2 = y + rcd_h
+            # lines
+            for ln_no in g.get("lines", []):
+                ln = line_map.get(ln_no, {})
+                out.append(f'<line x1="{cx}" y1="{y2}" x2="{cx}" y2="{y2+line_h}" class="wire"/>')
+                out.append(f'<line x1="{cx}" y1="{y2+line_h-6}" x2="{x0+18}" y2="{y2+line_h-6}" class="wire"/>')
+                out.append(f'<rect x="{x0+18}" y="{y2+4}" width="{col_w-30}" height="{line_h-8}" class="linebox" rx="3"/>')
+                label = f"{ln_no}: {ln.get('breaker_curve','C')}{ln.get('breaker_a','?')} {ln.get('breaker_poles','?')}P"
+                name = str(ln.get('name',''))[:28]
+                out.append(f'<text x="{x0+24}" y="{y2+17}" class="small">{esc_html(label)} — {esc_html(name)}</text>')
+                y2 += line_h
+            y = y2 + group_gap
+
+    out.append(f'<text x="{margin}" y="{height-10}" class="small">Черновик. Перед монтажом проверить номиналы, группировку, селективность и соответствие ТУ/нормам.</text>')
+    out.append('</svg>')
+    return "\n".join(out)
+
+def render_report_html(data: dict, lines: list[dict], obj: dict, voltage: int, phases: int,
+                       reserve_pct: float, summary: dict, materials_rows: list[dict],
+                       panel_svg: str, estimate: dict | None = None) -> str:
+    panel_plan = summary.get("panel_plan", {})
+    date = esc_html(ensure(data.get("date"), datetime.now().strftime("%Y-%m-%d")))
+    region = esc_html(ensure(obj.get("region")))
+    city = esc_html(ensure(obj.get("city")))
+    address = esc_html(ensure(obj.get("address")))
+    obj_type = esc_html(ensure(obj.get("type")))
+
+    def row(cells, tag="td"):
+        return "<tr>" + "".join(f"<{tag}>{esc_html(c)}</{tag}>" for c in cells) + "</tr>"
+
+    # Lines table
+    lines_rows = []
+    for ln in lines:
+        cores = "5x" if ln["phases"] == 3 else "3x"
+        lines_rows.append("<tr>" + "".join([
+            f"<td>{esc_html(ln.get('line_no'))}</td>",
+            f"<td>{esc_html(ln.get('room'))}</td>",
+            f"<td>{esc_html(ln.get('name'))}</td>",
+            f"<td class='num'>{esc_html(ln.get('power_w'))}</td>",
+            f"<td class='num'>{esc_html(ln.get('current_a'))}</td>",
+            f"<td>{esc_html(ln.get('cable_type'))} {cores}{esc_html(ln.get('cable_mm2'))}</td>",
+            f"<td class='num'>{esc_html(ln.get('length_m'))} ({esc_html(ln.get('length_src'))})</td>",
+            f"<td>{esc_html(ln.get('breaker_curve'))}{esc_html(ln.get('breaker_a'))} {esc_html(ln.get('breaker_poles'))}P</td>",
+            f"<td>{esc_html(ln.get('rcd'))}</td>",
+            f"<td class='note'>{esc_html(ln.get('note'))}</td>",
+        ]) + "</tr>")
+
+    # Materials table
+    mat_rows = []
+    for r in materials_rows:
+        mat_rows.append(row([r.get("type",""), r.get("name",""), r.get("spec",""), r.get("qty",""), r.get("unit",""), r.get("note","")]))
+
+    # Panel groups
+    group_rows = []
+    for g in panel_plan.get("groups", []):
+        group_rows.append(row([g.get("group_id",""), f"{g.get('rcd','')} тип {g.get('rcd_type','')} {g.get('suggested_rcd_a','')}A", f"{g.get('poles','')}P", ", ".join(g.get("lines",[])), g.get("sum_current_a",""), "[ПРОВЕРИТЬ]"]))
+
+    # Estimate section
+    estimate_html = ""
+    if estimate:
+        def est_table(items):
+            rs = []
+            total = 0.0
+            for i, item in enumerate(items, 1):
+                qty = as_float(item.get("qty"), 0)
+                price = as_float(item.get("price"), 0)
+                s = qty*price
+                total += s
+                note = item.get("note") or ""
+                rs.append(f"<tr><td>{i}</td><td>{esc_html(item.get('name'))}</td><td>{esc_html(item.get('unit','шт'))}</td><td class='num'>{qty:g}</td><td class='num'>{price:g}</td><td class='num'>{s:g}</td><td>{esc_html(note)}</td></tr>")
+            return "\n".join(rs), total
+        w_rows, w_total = est_table(estimate.get("works", []))
+        m_rows, m_total = est_table(estimate.get("materials", []))
+        estimate_html = f"""
+  <section class="page-break">
+    <h2>Смета</h2>
+    <h3>Работы</h3>
+    <table><thead><tr><th>№</th><th>Наименование</th><th>Ед.</th><th>Кол-во</th><th>Цена, руб.</th><th>Сумма, руб.</th><th>Примечание</th></tr></thead>
+    <tbody>{w_rows}</tbody></table>
+    <p class="total">Итого работы: {w_total:g} руб.</p>
+    <h3>Материалы</h3>
+    <table><thead><tr><th>№</th><th>Наименование</th><th>Ед.</th><th>Кол-во</th><th>Цена, руб.</th><th>Сумма, руб.</th><th>Примечание</th></tr></thead>
+    <tbody>{m_rows}</tbody></table>
+    <p class="total">Итого материалы: {m_total:g} руб.</p>
+    <p class="grand-total">ИТОГО: { (w_total+m_total):g} руб.</p>
+  </section>"""
+
+    # Passport room summary
+    room_rows = []
+    rooms = []
+    seen = set()
+    for ln in lines:
+        if ln["room"] not in seen:
+            rooms.append(ln["room"])
+            seen.add(ln["room"])
+    for room in rooms:
+        lns = [ln for ln in lines if ln["room"] == room]
+        desc = "; ".join([f"{ln['line_no']} {ln['name']} ({ln['cable_type']} 3x{ln['cable_mm2']:g})" for ln in lns])
+        room_rows.append(f"<tr><td>{esc_html(room)}</td><td>{esc_html(desc)}</td></tr>")
+
+    return f"""<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>Паспорт электропроводки — {address}</title>
+  <style>
+    body {{ font-family: Arial, sans-serif; margin: 24px; color: #111; font-size: 13px; }}
+    h1 {{ font-size: 22px; margin-bottom: 4px; }}
+    h2 {{ font-size: 17px; margin-top: 28px; border-bottom: 1px solid #999; padding-bottom: 4px; }}
+    h3 {{ font-size: 14px; margin-top: 18px; }}
+    table {{ border-collapse: collapse; width: 100%; margin: 10px 0; font-size: 12px; }}
+    th, td {{ border: 1px solid #777; padding: 4px 6px; vertical-align: top; }}
+    th {{ background: #f2f2f2; }}
+    .num {{ text-align: right; white-space: nowrap; }}
+    .note {{ font-size: 11px; }}
+    .muted {{ color: #444; }}
+    .total {{ font-weight: bold; }}
+    .grand-total {{ font-weight: bold; font-size: 15px; }}
+    .box {{ border: 1px solid #999; padding: 10px; margin: 10px 0; background: #fafafa; }}
+    .warn {{ background: #fff8e6; border: 1px solid #e0c060; padding: 10px; margin: 10px 0; }}
+    .grid2 {{ display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }}
+    .field {{ margin: 4px 0; }}
+    .signature {{ margin-top: 30px; display: grid; grid-template-columns: 1fr 1fr; gap: 40px; }}
+    .sig-line {{ border-bottom: 1px solid #333; height: 24px; margin-top: 20px; }}
+    .svg-wrap {{ margin: 10px 0; overflow-x: auto; }}
+    @media print {{
+      body {{ margin: 10mm; }}
+      .page-break {{ page-break-before: always; }}
+      .no-print {{ display: none; }}
+      a {{ color: #111; text-decoration: none; }}
+    }}
+  </style>
+</head>
+<body>
+  <div class="no-print warn">
+    <strong>Для печати:</strong> нажмите Ctrl+P (Печать) → выберите принтер или «Сохранить как PDF». Включите печать фона, если нужно.
+  </div>
+
+  <h1>Паспорт электропроводки (черновик)</h1>
+  <p class="muted">Документ для владельца объекта: где проходят линии, какие автоматы/кабели установлены. Хранить вместе с планом квартиры.</p>
+
+  <section class="box">
+    <div class="grid2">
+      <div>
+        <div class="field"><strong>Дата:</strong> {date}</div>
+        <div class="field"><strong>Объект:</strong> {obj_type}</div>
+        <div class="field"><strong>Адрес:</strong> {region}, {city}, {address}</div>
+      </div>
+      <div>
+        <div class="field"><strong>Напряжение/фазы:</strong> {voltage} В, {phases}Ф</div>
+        <div class="field"><strong>Вводной автомат (черновик):</strong> {esc_html(panel_plan.get('suggested_input_breaker_a','?'))}A {esc_html(panel_plan.get('suggested_input_breaker_poles','?'))}P</div>
+        <div class="field"><strong>Расчётная нагрузка:</strong> {esc_html(panel_plan.get('demand_power_w','?'))} Вт (~{esc_html(panel_plan.get('demand_current_a','?'))} А)</div>
+      </div>
+    </div>
+  </section>
+
+  <div class="warn">
+    <strong>Важно:</strong> перед сверлением/штроблением стен отключайте соответствующий автомат и убеждайтесь в отсутствии напряжения. Точные трассы кабелей уточняйте по фото монтажа/исполнительной схеме. Этот документ — черновик, если не отмечен как исполнительный.
+  </div>
+
+  <h2>1. Линии по комнатам (паспорт)</h2>
+  <table>
+    <thead><tr><th>Комната</th><th>Линии / кабели</th></tr></thead>
+    <tbody>{"".join(room_rows)}</tbody>
+  </table>
+
+  <h2>2. Схема линий</h2>
+  <table>
+    <thead><tr><th>№</th><th>Комната</th><th>Прибор/линия</th><th>Вт</th><th>Ток, А</th><th>Кабель</th><th>Длина</th><th>Автомат</th><th>УЗО</th><th>Примечание</th></tr></thead>
+    <tbody>{"".join(lines_rows)}</tbody>
+  </table>
+
+  <section class="page-break">
+    <h2>3. Однолинейная схема щита (черновик)</h2>
+    <div class="svg-wrap">{panel_svg}</div>
+  </section>
+
+  <section class="page-break">
+    <h2>4. Группы щита</h2>
+    <table>
+      <thead><tr><th>Группа</th><th>УЗО/диф</th><th>Полюсов</th><th>Линии</th><th>Суммарный ток, А</th><th>Примечание</th></tr></thead>
+      <tbody>{"".join(group_rows)}</tbody>
+    </table>
+
+    <h2>5. Материалы (ориентир)</h2>
+    <table>
+      <thead><tr><th>Тип</th><th>Наименование</th><th>Спец.</th><th>Кол-во</th><th>Ед.</th><th>Примечание</th></tr></thead>
+      <tbody>{"".join(mat_rows)}</tbody>
+    </table>
+  </section>
+
+  {estimate_html}
+
+  <section class="page-break">
+    <h2>6. Место для плана / фото</h2>
+    <div class="box">
+      <p><strong>Прикрепить:</strong> план квартиры с нанесёнными трассами кабелей, номерами линий L1…L{len(lines)}, местом щита и высотами установки.</p>
+      <p>Место для фото щита / трасс до зашивки: ____________________________________________</p>
+      <p style="height: 220px; border: 1px dashed #999; margin-top:10px;"></p>
+    </div>
+
+    <div class="signature">
+      <div>
+        <div><strong>Исполнитель:</strong></div>
+        <div class="sig-line"></div>
+        <div class="muted">ФИО / подпись / дата</div>
+      </div>
+      <div>
+        <div><strong>Заказчик:</strong></div>
+        <div class="sig-line"></div>
+        <div class="muted">ФИО / подпись / дата</div>
+      </div>
+    </div>
+  </section>
+</body>
+</html>"""
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--input", required=True)
@@ -813,6 +1124,14 @@ def main() -> None:
         w.writeheader()
         for row in materials_rows:
             w.writerow(row)
+
+    # panel.svg + printable report
+    panel_svg = render_panel_svg(lines, panel_plan, obj)
+    (out_dir / "panel.svg").write_text(panel_svg, encoding="utf-8")
+    (out_dir / "report.html").write_text(
+        render_report_html(data, lines, obj, voltage, phases, reserve_pct, summary, materials_rows, panel_svg),
+        encoding="utf-8",
+    )
 
     # input.json
     (out_dir / "input.json").write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

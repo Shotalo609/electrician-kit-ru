@@ -103,7 +103,7 @@ def compute_totals(data: dict) -> dict:
     }
 
 
-def generate_scheme_files(data: dict, order_dir: Path) -> list[dict]:
+def generate_scheme_files(data: dict, order_dir: Path, estimate: dict | None = None) -> list[dict]:
     points = data.get("points", [])
     if not points:
         return []
@@ -172,6 +172,13 @@ def generate_scheme_files(data: dict, order_dir: Path) -> list[dict]:
         w.writeheader()
         for row in materials_rows:
             w.writerow(row)
+
+    panel_svg = build_scheme.render_panel_svg(lines, panel_plan, obj)
+    (order_dir / "panel.svg").write_text(panel_svg, encoding="utf-8")
+    (order_dir / "report.html").write_text(
+        build_scheme.render_report_html(data, lines, obj, voltage, phases, reserve_pct, summary, materials_rows, panel_svg, estimate=estimate),
+        encoding="utf-8",
+    )
 
     return lines
 
@@ -283,7 +290,7 @@ def main() -> None:
     (order_dir / "estimate.md").write_text("\n".join(est) + "\n", encoding="utf-8")
 
     # Optional scheme generation (unified workflow)
-    scheme_lines = generate_scheme_files(data, order_dir)
+    scheme_lines = generate_scheme_files(data, order_dir, estimate=data.get("estimate"))
 
     # If no scheme generated, keep a panel-spec template copy/prefill as before
     if not scheme_lines:
@@ -309,6 +316,8 @@ def main() -> None:
             "- scheme.md — схема линий (расчётный черновик)",
             "- scheme.csv — схема линий (таблица)",
             "- materials.csv — материалы (ориентир)",
+            "- panel.svg — однолинейная схема щита (SVG для печати)",
+            "- report.html — паспорт/печатный отчёт (открыть в браузере и распечатать в PDF)",
         ])
     files.append("- input.json — исходные данные")
 
