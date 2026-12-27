@@ -112,6 +112,14 @@ def generate_scheme_files(data: dict, order_dir: Path) -> list[dict]:
     obj = data.get("object", {})
     rooms_meta = {r.get("name"): r for r in data.get("rooms", []) if r.get("name")}
     reserve_pct = build_scheme.as_float(data.get("reserve_pct"), 10.0)
+    install_method = build_scheme.normalize_install_method(data.get("install_method"))
+    ambient_c = build_scheme.as_float(data.get("ambient_c"), 25.0)
+    bundled = max(1, build_scheme.as_int(data.get("bundled_cables"), 1))
+    supply_z_ohm = data.get("supply_z_ohm")
+    supply_z_ohm = build_scheme.as_float(supply_z_ohm, -1.0)
+    supply_z_ohm = supply_z_ohm if supply_z_ohm >= 0 else None
+
+    points = build_scheme.split_overloaded_points(points, voltage, phases)
 
     lines = []
     for i, p in enumerate(points, 1):
@@ -122,17 +130,26 @@ def generate_scheme_files(data: dict, order_dir: Path) -> list[dict]:
         if p.get("room_area_m2") not in (None, ""):
             room_area = p.get("room_area_m2")
         room_area = build_scheme.as_float(room_area, 0.0) or None
-        line = build_scheme.calc_line(p, voltage, phases, room_area_m2=room_area)
+        line = build_scheme.calc_line(
+            p, voltage, phases,
+            room_area_m2=room_area,
+            default_install_method=install_method,
+            default_ambient_c=ambient_c,
+            default_bundled=bundled,
+            supply_z_ohm=supply_z_ohm,
+        )
         line["line_no"] = f"L{i}"
         lines.append(line)
 
-    materials_rows, summary = build_scheme.collect_materials(lines, reserve_pct)
+    panel_plan = build_scheme.plan_panel_groups(lines, voltage, phases, supply_z_ohm=supply_z_ohm)
+    materials_rows, summary = build_scheme.collect_materials(lines, reserve_pct, panel_plan)
 
     # scheme.csv
     headers = [
         "line_no", "room", "name", "type", "power_w", "voltage_v", "phases", "current_a",
         "cable_type", "cable_mm2", "breaker_a", "breaker_curve", "breaker_poles", "rcd", "rcd_type",
-        "length_m", "length_src", "voltage_drop_pct", "note",
+        "length_m", "length_src", "voltage_drop_pct", "install_method", "ambient_c", "bundled_cables", "ampacity_a",
+        "z_line_ohm", "z_total_ohm", "ik_a", "ik_required_a", "ik_ok", "note",
     ]
     import csv
     with (order_dir / "scheme.csv").open("w", encoding="utf-8", newline="") as f:
@@ -146,7 +163,7 @@ def generate_scheme_files(data: dict, order_dir: Path) -> list[dict]:
         encoding="utf-8",
     )
     (order_dir / "panel-spec.md").write_text(
-        build_scheme.render_panel_md(obj, lines, voltage, phases),
+        build_scheme.render_panel_md(obj, lines, voltage, phases, panel_plan),
         encoding="utf-8",
     )
 

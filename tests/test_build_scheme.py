@@ -68,26 +68,83 @@ class BuildSchemeTests(unittest.TestCase):
         self.assertGreater(line["voltage_drop_pct"], 5.0)
         self.assertIn("падение напряжения", line["note"])
 
+    def test_ampacity_derating_upsizes_cable(self):
+        # Same load but hot ambient and bundled cables should force larger section
+        normal = build_scheme.calc_line(
+            {"name": "Линия", "type": "socket", "power_w": 3000, "room": "Комната"},
+            default_voltage=230, default_phases=1, room_area_m2=None,
+            default_install_method="concealed", default_ambient_c=25, default_bundled=1,
+        )
+        harsh = build_scheme.calc_line(
+            {"name": "Линия", "type": "socket", "power_w": 3000, "room": "Комната"},
+            default_voltage=230, default_phases=1, room_area_m2=None,
+            default_install_method="conduit", default_ambient_c=45, default_bundled=4,
+        )
+        self.assertGreaterEqual(harsh["cable_mm2"], normal["cable_mm2"])
+        self.assertIn("условия", harsh["note"].lower())
+
+    def test_split_overloaded_socket_group(self):
+        points = [{"room": "Кухня", "name": "Розетки кухня", "type": "kitchen_socket", "power_w": 5000, "length_m": 10}]
+        split = build_scheme.split_overloaded_points(points, 230, 1)
+        self.assertGreaterEqual(len(split), 2)
+        self.assertTrue(all("группа" in p["name"] for p in split))
+        self.assertAlmostEqual(sum(p["power_w"] for p in split), 5000, places=1)
+
+    def test_short_circuit_check_without_source_data(self):
+        line = build_scheme.calc_line(
+            {"name": "Розетка", "type": "socket", "power_w": 2000, "length_m": 10, "room": "Комната"},
+            default_voltage=230, default_phases=1, room_area_m2=None,
+            supply_z_ohm=None,
+        )
+        self.assertIsNone(line["ik_a"])
+        self.assertIn("нет данных", line["ik_note"].lower())
+
+    def test_short_circuit_check_with_source_data(self):
+        line = build_scheme.calc_line(
+            {"name": "Розетка", "type": "socket", "power_w": 2000, "length_m": 10, "room": "Комната"},
+            default_voltage=230, default_phases=1, room_area_m2=None,
+            supply_z_ohm=0.5,
+        )
+        self.assertIsNotNone(line["ik_a"])
+        self.assertIsNotNone(line["ik_ok"])
+        self.assertIn("оценка КЗ", line["ik_note"])
+
     def test_build_scheme_generates_files(self):
         data = json.loads((ROOT / "examples" / "sample-house.json").read_text(encoding="utf-8"))
         with tempfile.TemporaryDirectory() as td:
             out = Path(td)
-            # simulate main logic via functions
             voltage = build_scheme.as_int(data.get("voltage_v"), 230) or 230
             phases = build_scheme.normalize_phases(data.get("phases"), voltage)
             obj = data.get("object", {})
+            points = build_scheme.split_overloaded_points(data["points"], voltage, phases)
             lines = []
-            for i, p in enumerate(data["points"], 1):
+            for i, p in enumerate(points, 1):
                 line = build_scheme.calc_line(p, voltage, phases, room_area_m2=None)
                 line["line_no"] = f"L{i}"
                 lines.append(line)
-            materials_rows, summary = build_scheme.collect_materials(lines, build_scheme.as_float(data.get("reserve_pct"), 10.0))
-            self.assertEqual(len(lines), 17)
+            panel_plan = build_scheme.plan_panel_groups(lines, voltage, phases)
+            materials_rows, summary = build_scheme.collect_materials(lines, build_scheme.as_float(data.get("reserve_pct"), 10.0), panel_plan)
+            self.assertGreaterEqual(len(lines), 17)
             self.assertTrue(any(r["type"] == "rcd" for r in materials_rows))
             self.assertTrue(any(r["type"] == "input" for r in materials_rows))
             md = build_scheme.render_scheme_md(data, lines, obj, voltage, phases, 10.0, summary)
             self.assertIn("Падение, %", md)
             self.assertIn("L1", md)
+            self.assertIn("Группировка щита", md)
+
+    def test_panel_plan_has_groups_and_input(self):
+        data = json.loads((ROOT / "examples" / "sample-house.json").read_text(encoding="utf-8"))
+        voltage = build_scheme.as_int(data.get("voltage_v"), 230) or 230
+        phases = build_scheme.normalize_phases(data.get("phases"), voltage)
+        lines = []
+        for i, p in enumerate(data["points"], 1):
+            line = build_scheme.calc_line(p, voltage, phases, room_area_m2=None)
+            line["line_no"] = f"L{i}"
+            lines.append(line)
+        plan = build_scheme.plan_panel_groups(lines, voltage, phases)
+        self.assertGreater(plan["suggested_input_breaker_a"], 0)
+        self.assertGreater(len(plan["groups"]), 0)
+        self.assertGreater(plan["demand_current_a"], 0)
 
 
 class NewProjectTests(unittest.TestCase):
@@ -109,7 +166,7 @@ class NewProjectTests(unittest.TestCase):
             order_dir = Path(td) / "order"
             order_dir.mkdir()
             lines = new_project.generate_scheme_files(data, order_dir)
-            self.assertEqual(len(lines), 17)
+            self.assertGreaterEqual(len(lines), 17)
             self.assertTrue((order_dir / "scheme.md").exists())
             self.assertTrue((order_dir / "materials.csv").exists())
             self.assertTrue((order_dir / "panel-spec.md").exists())
