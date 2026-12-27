@@ -1,0 +1,119 @@
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / "scripts"
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+
+import build_scheme  # noqa: E402
+import new_project  # noqa: E402
+
+
+class BuildSchemeTests(unittest.TestCase):
+    def test_single_phase_current(self):
+        line = build_scheme.calc_line(
+            {"name": "Чайник", "type": "other", "power_w": 2200, "room": "Кухня"},
+            default_voltage=230,
+            default_phases=1,
+            room_area_m2=None,
+        )
+        self.assertAlmostEqual(line["current_a"], 10.07, places=2)
+        self.assertEqual(line["breaker_a"], 16)
+        self.assertEqual(line["cable_mm2"], 2.5)
+
+    def test_three_phase_current(self):
+        line = build_scheme.calc_line(
+            {"name": "Станок", "type": "other", "power_w": 7000, "voltage_v": 400, "phases": 3, "room": "Мастерская"},
+            default_voltage=230,
+            default_phases=1,
+            room_area_m2=None,
+        )
+        # I = 7000 / (1.732 * 400 * 0.95) = ~10.64 A
+        self.assertAlmostEqual(line["current_a"], 10.64, places=1)
+        self.assertEqual(line["phases"], 3)
+        self.assertEqual(line["breaker_poles"], 3)
+
+    def test_high_power_single_phase_flags_and_upsizes_cable(self):
+        line = build_scheme.calc_line(
+            {"name": "Варочная панель", "type": "cooktop", "power_w": 7000, "room": "Кухня"},
+            default_voltage=230,
+            default_phases=1,
+            room_area_m2=None,
+        )
+        self.assertEqual(line["breaker_a"], 40)
+        self.assertGreaterEqual(line["cable_mm2"], 10.0)
+        self.assertIn("[ПРОВЕРИТЬ]", line["note"])
+
+    def test_breaker_does_not_exceed_cable_limit(self):
+        line = build_scheme.calc_line(
+            {"name": "Розетки", "type": "kitchen_socket", "power_w": 3500, "room": "Кухня"},
+            default_voltage=230,
+            default_phases=1,
+            room_area_m2=None,
+        )
+        max_breaker = build_scheme.CABLE_MAX_BREAKER[line["cable_mm2"]]
+        self.assertLessEqual(line["breaker_a"], max_breaker)
+
+    def test_voltage_drop_warning_for_long_line(self):
+        line = build_scheme.calc_line(
+            {"name": "Длинная линия", "type": "socket", "power_w": 3000, "length_m": 60, "room": "Гараж"},
+            default_voltage=230,
+            default_phases=1,
+            room_area_m2=None,
+        )
+        self.assertGreater(line["voltage_drop_pct"], 5.0)
+        self.assertIn("падение напряжения", line["note"])
+
+    def test_build_scheme_generates_files(self):
+        data = json.loads((ROOT / "examples" / "sample-house.json").read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td)
+            # simulate main logic via functions
+            voltage = build_scheme.as_int(data.get("voltage_v"), 230) or 230
+            phases = build_scheme.normalize_phases(data.get("phases"), voltage)
+            obj = data.get("object", {})
+            lines = []
+            for i, p in enumerate(data["points"], 1):
+                line = build_scheme.calc_line(p, voltage, phases, room_area_m2=None)
+                line["line_no"] = f"L{i}"
+                lines.append(line)
+            materials_rows, summary = build_scheme.collect_materials(lines, build_scheme.as_float(data.get("reserve_pct"), 10.0))
+            self.assertEqual(len(lines), 17)
+            self.assertTrue(any(r["type"] == "rcd" for r in materials_rows))
+            self.assertTrue(any(r["type"] == "input" for r in materials_rows))
+            md = build_scheme.render_scheme_md(data, lines, obj, voltage, phases, 10.0, summary)
+            self.assertIn("Падение, %", md)
+            self.assertIn("L1", md)
+
+
+class NewProjectTests(unittest.TestCase):
+    def test_totals_prefer_items_over_stale_work_totals(self):
+        data = json.loads((ROOT / "examples" / "sample-order.json").read_text(encoding="utf-8"))
+        totals = new_project.compute_totals(data)
+        # items sum: works 20800, materials 13150
+        self.assertEqual(totals["work_total"], 20800.0)
+        self.assertEqual(totals["materials_total"], 13150.0)
+        self.assertEqual(totals["total"], 33950.0)
+        self.assertTrue(totals["has_items"])
+
+    def test_new_project_generates_scheme_when_points_present(self):
+        data = json.loads((ROOT / "examples" / "sample-order.json").read_text(encoding="utf-8"))
+        house = json.loads((ROOT / "examples" / "sample-house.json").read_text(encoding="utf-8"))
+        data["points"] = house["points"]
+        data["reserve_pct"] = house.get("reserve_pct", 10)
+        with tempfile.TemporaryDirectory() as td:
+            order_dir = Path(td) / "order"
+            order_dir.mkdir()
+            lines = new_project.generate_scheme_files(data, order_dir)
+            self.assertEqual(len(lines), 17)
+            self.assertTrue((order_dir / "scheme.md").exists())
+            self.assertTrue((order_dir / "materials.csv").exists())
+            self.assertTrue((order_dir / "panel-spec.md").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
