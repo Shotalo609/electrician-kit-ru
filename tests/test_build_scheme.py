@@ -211,5 +211,78 @@ class HelperTests(unittest.TestCase):
         self.assertGreater(big, small)
 
 
+class RenderTests(unittest.TestCase):
+    def _sample_lines(self):
+        data = json.loads((ROOT / "examples" / "sample-house.json").read_text(encoding="utf-8"))
+        voltage = build_scheme.as_int(data.get("voltage_v"), 230) or 230
+        phases = build_scheme.normalize_phases(data.get("phases"), voltage)
+        lines = []
+        for i, p in enumerate(data["points"], 1):
+            line = build_scheme.calc_line(p, voltage, phases, room_area_m2=None)
+            line["line_no"] = f"L{i}"
+            lines.append(line)
+        panel_plan = build_scheme.plan_panel_groups(lines, voltage, phases)
+        materials_rows, summary = build_scheme.collect_materials(lines, build_scheme.as_float(data.get("reserve_pct"), 10.0), panel_plan)
+        return data, lines, voltage, phases, panel_plan, materials_rows, summary
+
+    def test_panel_svg_contains_lines_and_groups(self):
+        data, lines, voltage, phases, panel_plan, materials_rows, summary = self._sample_lines()
+        svg = build_scheme.render_panel_svg(lines, panel_plan, data.get("object", {}))
+        self.assertTrue(svg.startswith("<svg"))
+        self.assertIn("</svg>", svg)
+        self.assertIn("L1", svg)
+        self.assertIn("УЗО/диф", svg)
+        self.assertIn("Однолинейная схема щита", svg)
+
+    def test_report_html_contains_key_sections(self):
+        data, lines, voltage, phases, panel_plan, materials_rows, summary = self._sample_lines()
+        svg = build_scheme.render_panel_svg(lines, panel_plan, data.get("object", {}))
+        html = build_scheme.render_report_html(
+            data, lines, data.get("object", {}), voltage, phases,
+            10.0, summary, materials_rows, svg,
+            estimate={"works": [{"name": "Работа", "qty": 1, "price": 1000, "unit": "шт"}], "materials": []},
+        )
+        self.assertIn("<!doctype html>", html.lower())
+        self.assertIn("Паспорт электропроводки", html)
+        self.assertIn("Схема линий", html)
+        self.assertIn("Материалы (ориентир)", html)
+        self.assertIn("Смета", html)
+        self.assertIn("L1", html)
+
+    def test_collect_materials_has_cables_breakers_rcd_and_input(self):
+        data, lines, voltage, phases, panel_plan, materials_rows, summary = self._sample_lines()
+        types = {r["type"] for r in materials_rows}
+        self.assertIn("cable", types)
+        self.assertIn("breaker", types)
+        self.assertIn("rcd", types)
+        self.assertIn("input", types)
+        total_m = sum(build_scheme.as_float(r["qty"], 0) for r in materials_rows if r["type"] == "cable")
+        self.assertGreater(total_m, 0)
+        self.assertIn("panel_plan", summary)
+
+    def test_panel_groups_split_when_many_lines(self):
+        # 6 однотипных линий должны разойтись минимум на 2 группы (лимит 4 линии/группа)
+        lines = []
+        for i in range(6):
+            line = build_scheme.calc_line({"room": "Комната", "name": f"Розетка {i+1}", "type": "socket", "power_w": 1000}, 230, 1, None)
+            line["line_no"] = f"L{i+1}"
+            lines.append(line)
+        plan = build_scheme.plan_panel_groups(lines, 230, 1)
+        self.assertGreaterEqual(len(plan["groups"]), 2)
+        all_lines = [ln for g in plan["groups"] for ln in g["lines"]]
+        self.assertEqual(sorted(all_lines), [f"L{i+1}" for i in range(6)])
+
+    def test_no_split_flag_is_respected(self):
+        points = [{"room": "Кухня", "name": "Розетки", "type": "kitchen_socket", "power_w": 5000, "no_split": True}]
+        split = build_scheme.split_overloaded_points(points, 230, 1)
+        self.assertEqual(len(split), 1)
+
+    def test_voltage_drop_uses_phase_from_line(self):
+        # 3Ф 400В должен давать меньший процент падения, чем 1Ф 230В при той же мощности/длине/сечении
+        one = build_scheme.calc_line({"name": "Нагрузка", "type": "other", "power_w": 5000, "length_m": 30, "cable_mm2": 2.5}, 230, 1, None)
+        three = build_scheme.calc_line({"name": "Нагрузка", "type": "other", "power_w": 5000, "voltage_v": 400, "phases": 3, "length_m": 30, "cable_mm2": 2.5}, 400, 3, None)
+        self.assertLess(three["voltage_drop_pct"], one["voltage_drop_pct"])
+
+
 if __name__ == "__main__":
     unittest.main()

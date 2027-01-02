@@ -25,6 +25,8 @@ if str(SCRIPTS_DIR) not in sys.path:
 import build_scheme  # noqa: E402
 from amount_words import rubles_in_words  # noqa: E402
 
+__version__ = "1.0.0"
+
 CONTRACT_MAP = {
     "self_employed": ROOT / "templates/contract/contract-self-employed.md",
     "ip": ROOT / "templates/contract/contract-ip.md",
@@ -196,10 +198,11 @@ def configure_stdout() -> None:
 
 def main_with_args(argv: list[str] | None = None) -> Path:
     configure_stdout()
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description="Комплект документов электрика (договор/смета/акт/анкета) + опционально схема.")
     parser.add_argument("--input", required=True, help="Путь к JSON с вводными заказа")
-    parser.add_argument("--out", default="out", help="Папка для результата")
+    parser.add_argument("--out", default="out", help="Папка для результата (по умолчанию: out)")
     parser.add_argument("--scheme-input", help="Дополнительный JSON со схемой (points/rooms/voltage)")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     args = parser.parse_args(argv)
 
     data = load_json(Path(args.input))

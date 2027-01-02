@@ -20,6 +20,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
+__version__ = "1.0.0"
+
 BREAKER_RATINGS = [6, 10, 16, 20, 25, 32, 40, 50, 63, 80, 100]
 CABLE_SECTIONS = [1.5, 2.5, 4, 6, 10, 16]
 
@@ -1062,9 +1064,10 @@ def configure_stdout() -> None:
 
 def main() -> None:
     configure_stdout()
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--input", required=True)
-    ap.add_argument("--out", default="out")
+    ap = argparse.ArgumentParser(description="Расчётный черновик схемы электропроводки (РФ).")
+    ap.add_argument("--input", required=True, help="JSON с объектом и точками (см. examples/sample-house.json)")
+    ap.add_argument("--out", default="out", help="Папка для результата (по умолчанию: out)")
+    ap.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     args = ap.parse_args()
 
     data = json.loads(Path(args.input).read_text(encoding="utf-8"))

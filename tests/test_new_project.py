@@ -110,6 +110,39 @@ class TestEndToEnd(unittest.TestCase):
         self.assertIn("Свердловская область, Екатеринбург", contract)
         self.assertIn("Подпись: _____________ / Иван Заказчиков /", contract)
 
+    def test_generate_scheme_files_creates_report_and_svg(self):
+        data = json.loads((ROOT / "examples" / "sample-order.json").read_text(encoding="utf-8"))
+        house = json.loads((ROOT / "examples" / "sample-house.json").read_text(encoding="utf-8"))
+        data["points"] = house["points"]
+        data["reserve_pct"] = house.get("reserve_pct", 10)
+        with tempfile.TemporaryDirectory() as td:
+            order_dir = Path(td) / "order"
+            order_dir.mkdir()
+            lines = new_project.generate_scheme_files(data, order_dir, estimate=data.get("estimate"))
+            self.assertGreaterEqual(len(lines), 17)
+            for name in ("scheme.md", "scheme.csv", "materials.csv", "panel-spec.md", "panel.svg", "report.html"):
+                self.assertTrue((order_dir / name).is_file(), name)
+            report = (order_dir / "report.html").read_text(encoding="utf-8")
+            self.assertIn("Паспорт электропроводки", report)
+            self.assertIn("<svg", report)
+
+    def test_cli_with_scheme_input_makes_unified_kit(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            out = td / "out"
+            new_project.main_with_args([
+                "--input", str(ROOT / "examples" / "sample-order.json"),
+                "--scheme-input", str(ROOT / "examples" / "sample-house.json"),
+                "--out", str(out),
+            ])
+            order_dir = next(p for p in out.iterdir() if p.is_dir())
+            for name in ("contract.md", "estimate.md", "act.md", "checklist.md", "panel-spec.md",
+                         "scheme.md", "scheme.csv", "materials.csv", "panel.svg", "report.html", "README.md", "input.json"):
+                self.assertTrue((order_dir / name).is_file(), name)
+            readme = (order_dir / "README.md").read_text(encoding="utf-8")
+            self.assertIn("report.html", readme)
+            self.assertIn("act.md", readme)
+
 
 if __name__ == "__main__":
     unittest.main()
