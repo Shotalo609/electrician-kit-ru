@@ -67,3 +67,4 @@
 2. Запустить `python scripts/build_scheme.py --input ... --out out`.
 3. Показать таблицу линий и отметить пункты `[ПРОВЕРИТЬ]`.
 4. При необходимости подготовить договор/смету через `scripts/new_project.py`.
+5. После правок скриптов прогнать тесты: `python -m unittest discover -s tests`.
