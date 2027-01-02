@@ -12,13 +12,17 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import sys
 from pathlib import Path
 from datetime import datetime
 
-ROOT = Path(__file__).resolve().parents[1]
-
 BREAKER_RATINGS = [6, 10, 16, 20, 25, 32, 40, 50, 63]
 CABLE_SECTIONS = [1.5, 2.5, 4, 6, 10, 16]
+
+# Оценка падения напряжения (медь, активное сопротивление).
+RESISTIVITY_COPPER = 0.018  # Ом·мм²/м
+MAX_VOLTAGE_DROP_PCT = 5.0
+MAX_VOLTAGE_DROP_PCT_LIGHTING = 3.0
 
 # Консервативные бытовые соответствия (медь, типовые условия).
 # Используются как расчётный ориентир, а не как замена проектному расчёту.
@@ -36,7 +40,7 @@ DEFAULT_BY_TYPE = {
     "lighting":      {"cable": 1.5, "breaker": 10, "rcd": "30mA", "rcd_type": "A", "cos_phi": 1.0},
     "socket":        {"cable": 2.5, "breaker": 16, "rcd": "30mA", "rcd_type": "A", "cos_phi": 0.95},
     "kitchen_socket":{"cable": 2.5, "breaker": 16, "rcd": "30mA", "rcd_type": "A", "cos_phi": 0.95},
-    "bathroom":      {"cable": 2.5, "breaker": 16, "rcd": "10mA/30mA", "rcd_type": "A", "cos_phi": 0.95},
+    "bathroom":      {"cable": 2.5, "breaker": 16, "rcd": "30mA", "rcd_type": "A", "cos_phi": 0.95},
     "ac":            {"cable": 2.5, "breaker": 16, "rcd": "30mA", "rcd_type": "A", "cos_phi": 0.95},
     "water_heater":  {"cable": 2.5, "breaker": 16, "rcd": "30mA", "rcd_type": "A", "cos_phi": 1.0},
     "washing_machine":{"cable": 2.5,"breaker": 16, "rcd": "30mA", "rcd_type": "A", "cos_phi": 0.95},
@@ -114,13 +118,29 @@ def estimate_length_m(point: dict, room_area_m2: float | None) -> tuple[float, s
     return round(base, 1), "оценка"
 
 
-def calc_line(point: dict, voltage: int, room_area_m2: float | None = None) -> dict:
+def voltage_drop_pct(current_a: float, length_m: float, cable_mm2: float, voltage: int, phases: int = 1) -> float:
+    """Падение напряжения на линии, % от номинала (оценка, активная нагрузка)."""
+    if current_a <= 0 or length_m <= 0 or cable_mm2 <= 0 or voltage <= 0:
+        return 0.0
+    coeff = 2.0 if phases == 1 else math.sqrt(3)
+    drop_v = coeff * current_a * length_m * RESISTIVITY_COPPER / cable_mm2
+    return round(drop_v / voltage * 100, 2)
+
+
+def calc_line(point: dict, voltage: int, room_area_m2: float | None = None, phases: int = 1) -> dict:
     ptype = str(ensure(point.get("type"), "other")).lower()
     defaults = DEFAULT_BY_TYPE.get(ptype, DEFAULT_BY_TYPE["other"])
     power_w = float(ensure(point.get("power_w"), 0) or 0)
     cos_phi = float(ensure(point.get("cos_phi"), defaults["cos_phi"]) or defaults["cos_phi"])
     voltage = int(ensure(point.get("voltage_v"), voltage) or voltage)
-    current_a = power_w / (voltage * cos_phi) if power_w > 0 else 0.0
+    phases = int(ensure(point.get("phases"), phases) or phases)
+    if power_w > 0:
+        if phases == 3:
+            current_a = power_w / (math.sqrt(3) * voltage * cos_phi)
+        else:
+            current_a = power_w / (voltage * cos_phi)
+    else:
+        current_a = 0.0
 
     # start with typical solution, then tighten by current
     cable = float(defaults["cable"])
@@ -153,14 +173,16 @@ def calc_line(point: dict, voltage: int, room_area_m2: float | None = None) -> d
         notes.append("длина кабеля оценочная (уточнить по трассе)")
 
     # special notes
-    if ptype in ("cooktop", "electric_stove") and power_w >= 7000:
+    if ptype in ("cooktop", "electric_stove") and power_w >= 7000 and phases == 1:
         notes.append("[ПРОВЕРИТЬ] большая мощность: проверить возможность 1Ф/3Ф подключения и ввод")
-    if current_a > 32 and voltage == 230:
+    if current_a > 32 and phases == 1:
         notes.append("[ПРОВЕРИТЬ] ток > 32А на 1Ф: проверить ввод, сечение и способ прокладки")
     if ptype in ("bathroom",):
         notes.append("влажная зона: требуется защита УЗО/дифавтомат")
-    if length_m > 25 and cable <= 2.5:
-        notes.append("[ПРОВЕРИТЬ] длинная линия: проверить падение напряжения")
+    drop_pct = voltage_drop_pct(current_a, length_m, cable, voltage, phases)
+    drop_limit = MAX_VOLTAGE_DROP_PCT_LIGHTING if ptype == "lighting" else MAX_VOLTAGE_DROP_PCT
+    if drop_pct > drop_limit:
+        notes.append(f"[ПРОВЕРИТЬ] падение напряжения {drop_pct:g}% > {drop_limit:g}%: увеличить сечение или сократить линию")
 
     return {
         "type": ptype,
@@ -168,8 +190,10 @@ def calc_line(point: dict, voltage: int, room_area_m2: float | None = None) -> d
         "name": ensure(point.get("name"), "[Прибор/линия]"),
         "power_w": power_w,
         "voltage_v": voltage,
+        "phases": phases,
         "cos_phi": cos_phi,
         "current_a": round(current_a, 2),
+        "voltage_drop_pct": drop_pct,
         "breaker_a": breaker,
         "breaker_curve": ensure(point.get("breaker_curve"), "C"),
         "cable_mm2": cable,
@@ -182,14 +206,26 @@ def calc_line(point: dict, voltage: int, room_area_m2: float | None = None) -> d
     }
 
 
+def configure_stdout() -> None:
+    """UTF-8 для stdout/stderr: русский текст не ломается в консоли и пайпах."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--input", required=True)
     ap.add_argument("--out", default="out")
     args = ap.parse_args()
 
+    configure_stdout()
     data = json.loads(Path(args.input).read_text(encoding="utf-8"))
-    voltage = int(ensure(data.get("voltage_v"), 230) or 230)
+    phases = int(ensure(data.get("phases"), 1) or 1)
+    default_voltage = 400 if phases == 3 else 230
+    voltage = int(ensure(data.get("voltage_v"), default_voltage) or default_voltage)
     obj = data.get("object", {})
     order_id = safe_name(data.get("order_id"), datetime.now().strftime("%Y%m%d-%H%M%S"))
     slug = safe_name(data.get("slug"), "scheme")
@@ -208,13 +244,13 @@ def main() -> None:
         if p.get("room_area_m2"):
             room_area = p.get("room_area_m2")
         room_area = float(room_area) if room_area else None
-        line = calc_line(p, voltage, room_area_m2=room_area)
+        line = calc_line(p, voltage, room_area_m2=room_area, phases=phases)
         line["line_no"] = f"L{i}"
         lines.append(line)
 
     # scheme.csv
     csv_path = out_dir / "scheme.csv"
-    headers = ["line_no","room","name","type","power_w","voltage_v","current_a","cable_type","cable_mm2","breaker_a","breaker_curve","rcd","rcd_type","length_m","length_src","note"]
+    headers = ["line_no","room","name","type","power_w","voltage_v","phases","current_a","voltage_drop_pct","cable_type","cable_mm2","breaker_a","breaker_curve","rcd","rcd_type","length_m","length_src","note"]
     import csv
     with csv_path.open("w", encoding="utf-8", newline="") as f:
         w = csv.DictWriter(f, fieldnames=headers)
@@ -229,14 +265,14 @@ def main() -> None:
     md.append(f"Дата: {ensure(data.get('date'), datetime.now().strftime('%Y-%m-%d'))}  ")
     md.append(f"Объект: {ensure(obj.get('region'))}, {ensure(obj.get('city'))}, {ensure(obj.get('address'))}  ")
     md.append(f"Тип объекта: {ensure(obj.get('type'))}  ")
-    md.append(f"Напряжение: {voltage} В  ")
+    md.append(f"Напряжение: {voltage} В, фаз: {phases}  ")
     md.append("")
     md.append("## Линии")
     md.append("")
-    md.append("| № | Комната | Прибор/линия | Мощность, Вт | Ток, А | Кабель | Сечение, мм² | Длина, м | Автомат | УЗО/диф | Примечание |")
-    md.append("|---|---|---|---:|---:|---|---:|---:|---|---|---|")
+    md.append("| № | Комната | Прибор/линия | Мощность, Вт | Ток, А | Кабель | Сечение, мм² | Длина, м | Падение, % | Автомат | УЗО/диф | Примечание |")
+    md.append("|---|---|---|---:|---:|---|---:|---:|---:|---|---|---|")
     for ln in lines:
-        md.append(f"| {ln['line_no']} | {ln['room']} | {ln['name']} | {ln['power_w']:g} | {ln['current_a']} | {ln['cable_type']} | {ln['cable_mm2']:g} | {ln['length_m']:g} ({ln['length_src']}) | {ln['breaker_curve']}{ln['breaker_a']} | {ln['rcd']} ({ln['rcd_type']}) | {ln['note']} |")
+        md.append(f"| {ln['line_no']} | {ln['room']} | {ln['name']} | {ln['power_w']:g} | {ln['current_a']} | {ln['cable_type']} | {ln['cable_mm2']:g} | {ln['length_m']:g} ({ln['length_src']}) | {ln['voltage_drop_pct']} | {ln['breaker_curve']}{ln['breaker_a']} | {ln['rcd']} ({ln['rcd_type']}) | {ln['note']} |")
     md.append("")
     md.append("## По комнатам (для монтажа)")
     md.append("")
@@ -286,7 +322,8 @@ def main() -> None:
     md.append("")
     md.append("## Допущения (важно)")
     md.append("")
-    md.append("- Расчёт тока: I = P / (U × cosφ), напряжение 230 В (если не указано иное).")
+    md.append(f"- Расчёт тока: I = P / (U × cosφ) для 1Ф, I = P / (√3 × U × cosφ) для 3Ф (напряжение {voltage} В, фаз: {phases}).")
+    md.append(f"- Падение напряжения: оценка для меди, порог {MAX_VOLTAGE_DROP_PCT_LIGHTING:g}% для освещения и {MAX_VOLTAGE_DROP_PCT:g}% для остальных линий.")
     md.append("- Сечения подобраны по типовым бытовым соответствиям медного кабеля и выбранному автомату (консервативный ориентир).")
     md.append(f"- Длина кабеля: если не задана, оценена по типу точки/площади комнаты + запас на трассу; к итогу добавлен запас {reserve_pct:g}%. Перед закупкой уточнить по фактической трассе.")
     md.append("- Для влажных зон/мощных потребителей предусмотрена защита УЗО/дифавтоматом (проверить тип и уставку).")
