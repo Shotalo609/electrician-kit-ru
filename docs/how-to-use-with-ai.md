@@ -71,3 +71,5 @@
 ```bash
 python scripts/new_project.py --input examples/sample-order.json --scheme-input examples/sample-house.json --out out
 ```
+
+5. После правок скриптов прогнать тесты: `python -m unittest discover -s tests`.

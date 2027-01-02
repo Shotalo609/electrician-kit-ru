@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -22,6 +23,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import build_scheme  # noqa: E402
+from amount_words import rubles_in_words  # noqa: E402
 
 CONTRACT_MAP = {
     "self_employed": ROOT / "templates/contract/contract-self-employed.md",
@@ -183,12 +185,22 @@ def generate_scheme_files(data: dict, order_dir: Path, estimate: dict | None = N
     return lines
 
 
-def main() -> None:
+def configure_stdout() -> None:
+    """UTF-8 для stdout/stderr: русский текст не ломается в консоли и пайпах."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+
+
+def main_with_args(argv: list[str] | None = None) -> Path:
+    configure_stdout()
     parser = argparse.ArgumentParser()
     parser.add_argument("--input", required=True, help="Путь к JSON с вводными заказа")
     parser.add_argument("--out", default="out", help="Папка для результата")
     parser.add_argument("--scheme-input", help="Дополнительный JSON со схемой (points/rooms/voltage)")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     data = load_json(Path(args.input))
     if args.scheme_input:
@@ -223,13 +235,15 @@ def main() -> None:
         "[Адрес объекта]": ensure(obj.get("address")),
         "[Адрес]": ensure(obj.get("address")),
         "[ФИО заказчика]": ensure(client.get("name")),
-        "[Телефон]": ensure(client.get("phone")),
+        "[Телефон заказчика]": ensure(client.get("phone")),
         "[ФИО исполнителя]": ensure(executor.get("name")),
         "[ФИО/Название исполнителя]": ensure(executor.get("name")),
-        "[ФИО]": ensure(executor.get("name")),
+        "[ФИО ИП]": ensure(executor.get("name")),
         "[ИНН исполнителя]": ensure(executor.get("inn")),
         "[ИНН]": ensure(executor.get("inn")),
         "[ОГРНИП]": ensure(executor.get("ogrnip")),
+        "[Банк]": ensure(executor.get("bank")),
+        "[Расчётный счёт]": ensure(executor.get("account")),
         "[Телефон исполнителя]": ensure(executor.get("phone")),
         "[Дата]": ensure(data.get("date"), datetime.now().strftime("%Y-%m-%d")),
         "[Дата начала]": ensure(work.get("start_date")),
@@ -239,6 +253,9 @@ def main() -> None:
         "[Итоговая сумма цифрами]": fmt_money(totals["total"]),
         "[Сумма работ цифрами]": fmt_money(totals["work_total"]),
         "[Сумма материалов цифрами]": fmt_money(totals["materials_total"]),
+        "[Сумма работ прописью]": rubles_in_words(totals["work_total"]),
+        "[Сумма материалов прописью]": rubles_in_words(totals["materials_total"]),
+        "[Итоговая сумма прописью]": rubles_in_words(totals["total"]),
         "[Тип работ]": ensure(obj.get("type")),
     }
 
@@ -289,6 +306,30 @@ def main() -> None:
     est.append(f"_Примечание: {source_note}._")
     (order_dir / "estimate.md").write_text("\n".join(est) + "\n", encoding="utf-8")
 
+    # Act
+    act = (ROOT / "templates/contract/act-template.md").read_text(encoding="utf-8")
+    for k, v in replacements.items():
+        act = act.replace(k, v)
+    act_rows = [
+        "| № | Наименование работ | Ед. | Кол-во | Цена, руб. | Сумма, руб. |",
+        "|---|---|---:|---:|---:|---:|",
+    ]
+    for i, item in enumerate(works, 1):
+        qty = money(item.get("qty"))
+        price = money(item.get("price"))
+        act_rows.append(
+            f"| {i} | {ensure(item.get('name'), '[Позиция]')} | {ensure(item.get('unit'), 'шт')} | {qty:g} | {price:g} | {qty * price:g} |"
+        )
+    act_rows.append("")
+    act_rows.append(f"Итого: {fmt_money(works_total)} руб.")
+    act = re.sub(
+        r"\| № \| Наименование работ.*?Итого: \[Сумма\] руб\.",
+        "\n".join(act_rows),
+        act,
+        flags=re.S,
+    )
+    (order_dir / "act.md").write_text(act, encoding="utf-8")
+
     # Optional scheme generation (unified workflow)
     scheme_lines = generate_scheme_files(data, order_dir, estimate=data.get("estimate"))
 
@@ -309,6 +350,7 @@ def main() -> None:
         "- contract.md — договор",
         "- checklist.md — анкета замера",
         "- estimate.md — смета",
+        "- act.md — акт выполненных работ",
         "- panel-spec.md — спецификация щита",
     ]
     if scheme_lines:
@@ -347,6 +389,11 @@ def main() -> None:
     print(f"Создано: {order_dir}")
     if scheme_lines:
         print(f"Линий в схеме: {len(scheme_lines)}")
+    return order_dir
+
+
+def main() -> None:
+    main_with_args()
 
 
 if __name__ == "__main__":

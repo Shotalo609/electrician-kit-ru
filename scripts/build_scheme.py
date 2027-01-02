@@ -13,6 +13,7 @@ import argparse
 import csv
 import json
 import math
+import sys
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
@@ -1050,7 +1051,17 @@ def render_report_html(data: dict, lines: list[dict], obj: dict, voltage: int, p
 </body>
 </html>"""
 
+def configure_stdout() -> None:
+    """UTF-8 для stdout/stderr: русский текст не ломается в консоли и пайпах."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+
+
 def main() -> None:
+    configure_stdout()
     ap = argparse.ArgumentParser()
     ap.add_argument("--input", required=True)
     ap.add_argument("--out", default="out")

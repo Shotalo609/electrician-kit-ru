@@ -172,5 +172,44 @@ class NewProjectTests(unittest.TestCase):
             self.assertTrue((order_dir / "panel-spec.md").exists())
 
 
+class HelperTests(unittest.TestCase):
+    def test_safe_name_path_traversal(self):
+        self.assertEqual(build_scheme.safe_name("../../etc/passwd", "x"), "passwd")
+
+    def test_safe_name_default_and_cyrillic(self):
+        self.assertEqual(build_scheme.safe_name("   ", "заказ"), "заказ")
+        self.assertEqual(build_scheme.safe_name("Дом 1 этаж", "x"), "Дом-1-этаж")
+
+    def test_pick_breaker_small_load(self):
+        self.assertEqual(build_scheme.pick_breaker(0.9), 6)
+
+    def test_pick_breaker_16a_load(self):
+        self.assertEqual(build_scheme.pick_breaker(16.02), 20)
+
+    def test_pick_breaker_max_rating_fallback(self):
+        self.assertEqual(build_scheme.pick_breaker(500), build_scheme.BREAKER_RATINGS[-1])
+
+    def test_normalize_phases_aliases(self):
+        self.assertEqual(build_scheme.normalize_phases("3ф", 230), 3)
+        self.assertEqual(build_scheme.normalize_phases("однофаз", 400), 1)
+        self.assertEqual(build_scheme.normalize_phases("", 400), 3)
+        self.assertEqual(build_scheme.normalize_phases("", 230), 1)
+
+    def test_voltage_drop_formulas(self):
+        one = build_scheme.voltage_drop_pct(20, 10, 2.5, 230, 1)
+        self.assertAlmostEqual(one, 2 * 0.0175 * 20 * 10 / 2.5 / 230 * 100, places=6)
+        three = build_scheme.voltage_drop_pct(20, 10, 2.5, 400, 3)
+        self.assertAlmostEqual(three, 1.732 * 0.0175 * 20 * 10 / 2.5 / 400 * 100, places=6)
+        self.assertEqual(build_scheme.voltage_drop_pct(0, 10, 2.5, 230, 1), 0.0)
+
+    def test_estimate_length_explicit_and_estimated(self):
+        length, src = build_scheme.estimate_length_m({"length_m": 12, "type": "socket"}, None)
+        self.assertEqual((length, src), (12.0, "указана"))
+        small, small_src = build_scheme.estimate_length_m({"type": "socket"}, 8)
+        big, _ = build_scheme.estimate_length_m({"type": "socket"}, 30)
+        self.assertEqual(small_src, "оценка")
+        self.assertGreater(big, small)
+
+
 if __name__ == "__main__":
     unittest.main()

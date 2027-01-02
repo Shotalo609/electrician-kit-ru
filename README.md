@@ -14,7 +14,8 @@
 ## Что внутри
 
 - `scripts/build_scheme.py` — расчёт и генерация нумерованной схемы линий/щита по вводным (комната + прибор + мощность)
-- `scripts/new_project.py` — создание папки заказа и заполнение договора/сметы/анкеты; может вместе со схемой собрать единый комплект
+- `scripts/new_project.py` — создание папки заказа и заполнение договора/сметы/анкеты/акта; может вместе со схемой собрать единый комплект
+- `scripts/amount_words.py` — сумма прописью для договора (рубли, копейки)
 - `templates/contract/` — договоры (самозанятый, ИП, физлицо) и акт
 - `templates/estimate/` — шаблон сметы (таблица и вариант в тексте)
 - `templates/checklist/` — анкета замера / чек-лист клиента
@@ -26,7 +27,7 @@
 - `data/regions-rf.csv` — список регионов РФ
 - `data/price-template.csv` — шаблон прайса
 - `examples/` — примеры вводных
-- `tests/` — базовые тесты расчёта
+- `tests/` — автотесты (стандартный `unittest`, без внешних зависимостей)
 
 ## Быстрый старт: схема из данных (главный сценарий)
 
@@ -54,7 +55,7 @@ python scripts/build_scheme.py --input examples/sample-house.json --out out
 python scripts/new_project.py --input examples/sample-order.json --out out
 ```
 
-Создаёт папку заказа: договор, смета, анкета, спецификация щита.
+Создаёт папку заказа: договор, смета, акт, анкета, спецификация щита.
 
 ## Единый комплект (схема + документы)
 
@@ -76,6 +77,8 @@ python scripts/new_project.py --input examples/sample-order.json --scheme-input 
 ```bash
 python -m unittest discover -s tests -v
 ```
+
+Тесты используют только стандартную библиотеку Python 3.10+. В CI (`.github/workflows/tests.yml`) прогоняются на 3.10 и 3.12.
 
 ## Локации
 
