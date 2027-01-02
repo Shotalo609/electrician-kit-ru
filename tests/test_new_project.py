@@ -27,12 +27,13 @@ class TestHelpers(unittest.TestCase):
         self.assertEqual(new_project.money("12.5"), 12.5)
 
     def test_render_table_computes_rows_and_total(self):
-        table = new_project.render_table(
+        table, total = new_project.render_table(
             [
                 {"name": "Кабель", "unit": "м", "qty": 10, "price": 90, "note": ""},
                 {"name": "Автомат", "unit": "шт", "qty": 2, "price": 350},
             ]
         )
+        self.assertEqual(total, 1600.0)
         self.assertIn("Кабель", table)
         self.assertIn("| 10 | 90 | 900 |", table)
         self.assertIn("**Итого: 1600 руб.**", table)
@@ -92,8 +93,9 @@ class TestEndToEnd(unittest.TestCase):
         self.assertIn("Подпись: _____________ / Иван Заказчиков /", contract)
         self.assertIn("Телефон: +7-900-000-00-02", contract)
         self.assertIn("Телефон: +7-900-000-00-01", contract)
-        self.assertIn("(Сорок две тысячи рублей 00 копеек)", contract)
-        self.assertIn("(Двадцать четыре тысячи рублей 00 копеек)", contract)
+        # суммы считаются по позициям сметы: работы 20800, материалы 13150, итого 33950
+        self.assertIn("(Двадцать тысяч восемьсот рублей 00 копеек)", contract)
+        self.assertIn("(Тридцать три тысячи девятьсот пятьдесят рублей 00 копеек)", contract)
 
     def test_ip_contract_uses_ip_details(self):
         contract = self._render_contract("ip")

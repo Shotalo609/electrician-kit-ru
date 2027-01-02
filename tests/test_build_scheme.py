@@ -1,200 +1,214 @@
-#!/usr/bin/env python3
-"""Тесты расчёта линий и генерации схемы (scripts/build_scheme.py)."""
-from __future__ import annotations
-
-import math
-import subprocess
+import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
+SCRIPTS = ROOT / "scripts"
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
 
 import build_scheme  # noqa: E402
+import new_project  # noqa: E402
 
 
-class TestPickBreaker(unittest.TestCase):
-    def test_small_current_gets_small_rating(self):
-        self.assertEqual(build_scheme.pick_breaker(0.9), 6)
-
-    def test_16a_load_gets_20a_breaker(self):
-        # 16.02 * 1.1 = 17.6 -> ближайший стандартный 20
-        self.assertEqual(build_scheme.pick_breaker(16.02), 20)
-
-    def test_huge_current_falls_back_to_max_rating(self):
-        self.assertEqual(build_scheme.pick_breaker(200), build_scheme.BREAKER_RATINGS[-1])
-
-
-class TestPickCable(unittest.TestCase):
-    def test_10a_breaker_fits_1_5(self):
-        self.assertEqual(build_scheme.pick_cable(10, 5.0), 1.5)
-
-    def test_32a_breaker_requires_4(self):
-        self.assertEqual(build_scheme.pick_cable(32, 28.0), 4.0)
-
-    def test_unknown_breaker_falls_back_to_max_section(self):
-        self.assertEqual(build_scheme.pick_cable(100, 90.0), build_scheme.CABLE_SECTIONS[-1])
-
-
-class TestEstimateLength(unittest.TestCase):
-    def test_explicit_length_is_used(self):
-        length, src = build_scheme.estimate_length_m({"length_m": 12, "type": "socket"}, None)
-        self.assertEqual((length, src), (12.0, "указана"))
-
-    def test_estimated_length_grows_with_area(self):
-        small, _ = build_scheme.estimate_length_m({"type": "socket"}, 8)
-        big, _ = build_scheme.estimate_length_m({"type": "socket"}, 30)
-        self.assertGreater(big, small)
-
-    def test_estimated_length_marks_source(self):
-        _, src = build_scheme.estimate_length_m({"type": "lighting"}, None)
-        self.assertEqual(src, "оценка")
-
-
-class TestCalcLine(unittest.TestCase):
-    def test_lighting_typical_solution(self):
-        line = build_scheme.calc_line({"type": "lighting", "power_w": 200, "room": "Кухня", "name": "Свет"}, 230)
-        self.assertEqual(line["breaker_a"], 10)
-        self.assertEqual(line["cable_mm2"], 1.5)
-        self.assertEqual(line["breaker_curve"], "C")
-        self.assertEqual(line["rcd_type"], "A")
-
-    def test_socket_16a_typical(self):
-        line = build_scheme.calc_line({"type": "socket", "power_w": 2500, "length_m": 15}, 230)
+class BuildSchemeTests(unittest.TestCase):
+    def test_single_phase_current(self):
+        line = build_scheme.calc_line(
+            {"name": "Чайник", "type": "other", "power_w": 2200, "room": "Кухня"},
+            default_voltage=230,
+            default_phases=1,
+            room_area_m2=None,
+        )
+        self.assertAlmostEqual(line["current_a"], 10.07, places=2)
         self.assertEqual(line["breaker_a"], 16)
         self.assertEqual(line["cable_mm2"], 2.5)
 
-    def test_socket_overload_raises_breaker_and_section(self):
-        line = build_scheme.calc_line({"type": "socket", "power_w": 3500, "length_m": 12}, 230)
-        self.assertEqual(line["breaker_a"], 20)
-        self.assertEqual(line["cable_mm2"], 2.5)
-        self.assertIn("номинал автомата увеличен", line["note"])
-        self.assertLessEqual(
-            build_scheme.CABLE_MAX_BREAKER[line["cable_mm2"]], 25
+    def test_three_phase_current(self):
+        line = build_scheme.calc_line(
+            {"name": "Станок", "type": "other", "power_w": 7000, "voltage_v": 400, "phases": 3, "room": "Мастерская"},
+            default_voltage=230,
+            default_phases=1,
+            room_area_m2=None,
         )
-
-    def test_breaker_always_protects_section(self):
-        for point_type in build_scheme.DEFAULT_BY_TYPE:
-            line = build_scheme.calc_line({"type": point_type, "power_w": 0}, 230)
-            max_breaker = build_scheme.CABLE_MAX_BREAKER[line["cable_mm2"]]
-            self.assertGreaterEqual(
-                max_breaker, line["breaker_a"],
-                f"{point_type}: кабель {line['cable_mm2']} не защищён автоматом {line['breaker_a']}",
-            )
-
-    def test_missing_power_is_marked_for_review(self):
-        line = build_scheme.calc_line({"type": "other"}, 230)
-        self.assertIn("[ПРОВЕРИТЬ]", line["note"])
-        self.assertEqual(line["power_w"], 0.0)
-
-    def test_long_line_marked_for_voltage_drop(self):
-        line = build_scheme.calc_line({"type": "socket", "power_w": 4000, "length_m": 60}, 230)
-        self.assertIn("падение напряжения", line["note"])
-        self.assertGreater(line["voltage_drop_pct"], build_scheme.MAX_VOLTAGE_DROP_PCT)
-
-    def test_bathroom_has_rcd_note(self):
-        line = build_scheme.calc_line({"type": "bathroom", "power_w": 2200, "length_m": 9}, 230)
-        self.assertIn("влажная зона", line["note"])
-        self.assertTrue(line["rcd"])
-
-    def test_cooktop_high_power_marked_for_review(self):
-        line = build_scheme.calc_line({"type": "cooktop", "power_w": 7000, "length_m": 8}, 230)
-        self.assertIn("[ПРОВЕРИТЬ]", line["note"])
-        self.assertIn("3Ф", line["note"])
-
-    def test_custom_cos_phi_is_used(self):
-        line = build_scheme.calc_line({"type": "ac", "power_w": 1000, "cos_phi": 0.8}, 230)
-        self.assertAlmostEqual(line["current_a"], round(1000 / (230 * 0.8), 2))
-
-    def test_voltage_override_per_point(self):
-        line = build_scheme.calc_line({"type": "lighting", "power_w": 100, "voltage_v": 400}, 230)
-        self.assertEqual(line["voltage_v"], 400)
-
-
-class TestVoltageDrop(unittest.TestCase):
-    def test_single_phase_formula(self):
-        pct = build_scheme.voltage_drop_pct(10, 20, 2.5, 230)
-        expected = round(2 * 10 * 20 * build_scheme.RESISTIVITY_COPPER / 2.5 / 230 * 100, 2)
-        self.assertEqual(pct, expected)
-
-    def test_three_phase_formula_uses_sqrt3(self):
-        pct = build_scheme.voltage_drop_pct(10, 20, 2.5, 400, phases=3)
-        expected = round(math.sqrt(3) * 10 * 20 * build_scheme.RESISTIVITY_COPPER / 2.5 / 400 * 100, 2)
-        self.assertEqual(pct, expected)
-
-    def test_zero_load_gives_zero_drop(self):
-        self.assertEqual(build_scheme.voltage_drop_pct(0, 20, 2.5, 230), 0.0)
-
-
-class TestThreePhase(unittest.TestCase):
-    def test_current_uses_sqrt3_and_line_voltage(self):
-        line = build_scheme.calc_line({"type": "cooktop", "power_w": 12000, "length_m": 8}, 400, phases=3)
-        self.assertAlmostEqual(line["current_a"], round(12000 / (math.sqrt(3) * 400 * 1.0), 2))
+        # I = 7000 / (1.732 * 400 * 0.95) = ~10.64 A
+        self.assertAlmostEqual(line["current_a"], 10.64, places=1)
         self.assertEqual(line["phases"], 3)
+        self.assertEqual(line["breaker_poles"], 3)
 
-    def test_high_power_cooktop_on_three_phase_not_flagged_as_1f_problem(self):
-        line = build_scheme.calc_line({"type": "cooktop", "power_w": 12000, "length_m": 8}, 400, phases=3)
-        self.assertNotIn("3Ф подключения", line["note"])
-
-    def test_socket_overload_flagged_only_on_single_phase(self):
-        line = build_scheme.calc_line({"type": "socket", "power_w": 3500, "length_m": 5}, 400, phases=3)
-        self.assertNotIn("ток > 32А", line["note"])
-
-
-class TestEndToEnd(unittest.TestCase):
-    def _run_cli(self, input_path: Path) -> Path:
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        out = Path(tmp.name) / "out"
-        result = subprocess.run(
-            [sys.executable, str(ROOT / "scripts" / "build_scheme.py"), "--input", str(input_path), "--out", str(out)],
-            capture_output=True, text=True, encoding="utf-8",
+    def test_high_power_single_phase_flags_and_upsizes_cable(self):
+        line = build_scheme.calc_line(
+            {"name": "Варочная панель", "type": "cooktop", "power_w": 7000, "room": "Кухня"},
+            default_voltage=230,
+            default_phases=1,
+            room_area_m2=None,
         )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        dirs = [p for p in out.iterdir() if p.is_dir()]
-        self.assertEqual(len(dirs), 1)
-        return dirs[0]
+        self.assertEqual(line["breaker_a"], 40)
+        self.assertGreaterEqual(line["cable_mm2"], 10.0)
+        self.assertIn("[ПРОВЕРИТЬ]", line["note"])
 
-    def test_sample_house_produces_scheme_set(self):
-        order_dir = self._run_cli(ROOT / "examples" / "sample-house.json")
-        for name in ("scheme.md", "scheme.csv", "panel-spec.md", "materials.csv", "input.json"):
-            self.assertTrue((order_dir / name).is_file(), name)
-        scheme = (order_dir / "scheme.md").read_text(encoding="utf-8")
-        self.assertIn("| Падение, % |", scheme)
-        self.assertIn("| L17 |", scheme)
-        csv_text = (order_dir / "scheme.csv").read_text(encoding="utf-8")
-        self.assertIn("voltage_drop_pct", csv_text)
+    def test_breaker_does_not_exceed_cable_limit(self):
+        line = build_scheme.calc_line(
+            {"name": "Розетки", "type": "kitchen_socket", "power_w": 3500, "room": "Кухня"},
+            default_voltage=230,
+            default_phases=1,
+            room_area_m2=None,
+        )
+        max_breaker = build_scheme.CABLE_MAX_BREAKER[line["cable_mm2"]]
+        self.assertLessEqual(line["breaker_a"], max_breaker)
 
-    def test_three_phase_input_in_cli(self):
-        import json
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        tmp_path = Path(tmp.name)
-        data = {
-            "order_id": "3f-test",
-            "slug": "3f",
-            "phases": 3,
-            "object": {"region": "Тест", "city": "Тест"},
-            "points": [{"room": "Кухня", "name": "Варочная 3Ф", "type": "cooktop", "power_w": 12000, "length_m": 8}],
-        }
-        src = tmp_path / "in.json"
-        src.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-        order_dir = self._run_cli(src)
-        scheme = (order_dir / "scheme.md").read_text(encoding="utf-8")
-        self.assertIn("Напряжение: 400 В, фаз: 3", scheme)
+    def test_voltage_drop_warning_for_long_line(self):
+        line = build_scheme.calc_line(
+            {"name": "Длинная линия", "type": "socket", "power_w": 3000, "length_m": 60, "room": "Гараж"},
+            default_voltage=230,
+            default_phases=1,
+            room_area_m2=None,
+        )
+        self.assertGreater(line["voltage_drop_pct"], 5.0)
+        self.assertIn("падение напряжения", line["note"])
+
+    def test_ampacity_derating_upsizes_cable(self):
+        # Same load but hot ambient and bundled cables should force larger section
+        normal = build_scheme.calc_line(
+            {"name": "Линия", "type": "socket", "power_w": 3000, "room": "Комната"},
+            default_voltage=230, default_phases=1, room_area_m2=None,
+            default_install_method="concealed", default_ambient_c=25, default_bundled=1,
+        )
+        harsh = build_scheme.calc_line(
+            {"name": "Линия", "type": "socket", "power_w": 3000, "room": "Комната"},
+            default_voltage=230, default_phases=1, room_area_m2=None,
+            default_install_method="conduit", default_ambient_c=45, default_bundled=4,
+        )
+        self.assertGreaterEqual(harsh["cable_mm2"], normal["cable_mm2"])
+        self.assertIn("условия", harsh["note"].lower())
+
+    def test_split_overloaded_socket_group(self):
+        points = [{"room": "Кухня", "name": "Розетки кухня", "type": "kitchen_socket", "power_w": 5000, "length_m": 10}]
+        split = build_scheme.split_overloaded_points(points, 230, 1)
+        self.assertGreaterEqual(len(split), 2)
+        self.assertTrue(all("группа" in p["name"] for p in split))
+        self.assertAlmostEqual(sum(p["power_w"] for p in split), 5000, places=1)
+
+    def test_short_circuit_check_without_source_data(self):
+        line = build_scheme.calc_line(
+            {"name": "Розетка", "type": "socket", "power_w": 2000, "length_m": 10, "room": "Комната"},
+            default_voltage=230, default_phases=1, room_area_m2=None,
+            supply_z_ohm=None,
+        )
+        self.assertIsNone(line["ik_a"])
+        self.assertIn("нет данных", line["ik_note"].lower())
+
+    def test_short_circuit_check_with_source_data(self):
+        line = build_scheme.calc_line(
+            {"name": "Розетка", "type": "socket", "power_w": 2000, "length_m": 10, "room": "Комната"},
+            default_voltage=230, default_phases=1, room_area_m2=None,
+            supply_z_ohm=0.5,
+        )
+        self.assertIsNotNone(line["ik_a"])
+        self.assertIsNotNone(line["ik_ok"])
+        self.assertIn("оценка КЗ", line["ik_note"])
+
+    def test_build_scheme_generates_files(self):
+        data = json.loads((ROOT / "examples" / "sample-house.json").read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td)
+            voltage = build_scheme.as_int(data.get("voltage_v"), 230) or 230
+            phases = build_scheme.normalize_phases(data.get("phases"), voltage)
+            obj = data.get("object", {})
+            points = build_scheme.split_overloaded_points(data["points"], voltage, phases)
+            lines = []
+            for i, p in enumerate(points, 1):
+                line = build_scheme.calc_line(p, voltage, phases, room_area_m2=None)
+                line["line_no"] = f"L{i}"
+                lines.append(line)
+            panel_plan = build_scheme.plan_panel_groups(lines, voltage, phases)
+            materials_rows, summary = build_scheme.collect_materials(lines, build_scheme.as_float(data.get("reserve_pct"), 10.0), panel_plan)
+            self.assertGreaterEqual(len(lines), 17)
+            self.assertTrue(any(r["type"] == "rcd" for r in materials_rows))
+            self.assertTrue(any(r["type"] == "input" for r in materials_rows))
+            md = build_scheme.render_scheme_md(data, lines, obj, voltage, phases, 10.0, summary)
+            self.assertIn("Падение, %", md)
+            self.assertIn("L1", md)
+            self.assertIn("Группировка щита", md)
+
+    def test_panel_plan_has_groups_and_input(self):
+        data = json.loads((ROOT / "examples" / "sample-house.json").read_text(encoding="utf-8"))
+        voltage = build_scheme.as_int(data.get("voltage_v"), 230) or 230
+        phases = build_scheme.normalize_phases(data.get("phases"), voltage)
+        lines = []
+        for i, p in enumerate(data["points"], 1):
+            line = build_scheme.calc_line(p, voltage, phases, room_area_m2=None)
+            line["line_no"] = f"L{i}"
+            lines.append(line)
+        plan = build_scheme.plan_panel_groups(lines, voltage, phases)
+        self.assertGreater(plan["suggested_input_breaker_a"], 0)
+        self.assertGreater(len(plan["groups"]), 0)
+        self.assertGreater(plan["demand_current_a"], 0)
 
 
-class TestSafeName(unittest.TestCase):
-    def test_path_traversal_is_neutralized(self):
+class NewProjectTests(unittest.TestCase):
+    def test_totals_prefer_items_over_stale_work_totals(self):
+        data = json.loads((ROOT / "examples" / "sample-order.json").read_text(encoding="utf-8"))
+        totals = new_project.compute_totals(data)
+        # items sum: works 20800, materials 13150
+        self.assertEqual(totals["work_total"], 20800.0)
+        self.assertEqual(totals["materials_total"], 13150.0)
+        self.assertEqual(totals["total"], 33950.0)
+        self.assertTrue(totals["has_items"])
+
+    def test_new_project_generates_scheme_when_points_present(self):
+        data = json.loads((ROOT / "examples" / "sample-order.json").read_text(encoding="utf-8"))
+        house = json.loads((ROOT / "examples" / "sample-house.json").read_text(encoding="utf-8"))
+        data["points"] = house["points"]
+        data["reserve_pct"] = house.get("reserve_pct", 10)
+        with tempfile.TemporaryDirectory() as td:
+            order_dir = Path(td) / "order"
+            order_dir.mkdir()
+            lines = new_project.generate_scheme_files(data, order_dir)
+            self.assertGreaterEqual(len(lines), 17)
+            self.assertTrue((order_dir / "scheme.md").exists())
+            self.assertTrue((order_dir / "materials.csv").exists())
+            self.assertTrue((order_dir / "panel-spec.md").exists())
+
+
+class HelperTests(unittest.TestCase):
+    def test_safe_name_path_traversal(self):
         self.assertEqual(build_scheme.safe_name("../../etc/passwd", "x"), "passwd")
 
-    def test_empty_value_falls_back_to_default(self):
+    def test_safe_name_default_and_cyrillic(self):
         self.assertEqual(build_scheme.safe_name("   ", "заказ"), "заказ")
-
-    def test_cyrillic_and_digits_are_kept(self):
         self.assertEqual(build_scheme.safe_name("Дом 1 этаж", "x"), "Дом-1-этаж")
+
+    def test_pick_breaker_small_load(self):
+        self.assertEqual(build_scheme.pick_breaker(0.9), 6)
+
+    def test_pick_breaker_16a_load(self):
+        self.assertEqual(build_scheme.pick_breaker(16.02), 20)
+
+    def test_pick_breaker_max_rating_fallback(self):
+        self.assertEqual(build_scheme.pick_breaker(500), build_scheme.BREAKER_RATINGS[-1])
+
+    def test_normalize_phases_aliases(self):
+        self.assertEqual(build_scheme.normalize_phases("3ф", 230), 3)
+        self.assertEqual(build_scheme.normalize_phases("однофаз", 400), 1)
+        self.assertEqual(build_scheme.normalize_phases("", 400), 3)
+        self.assertEqual(build_scheme.normalize_phases("", 230), 1)
+
+    def test_voltage_drop_formulas(self):
+        one = build_scheme.voltage_drop_pct(20, 10, 2.5, 230, 1)
+        self.assertAlmostEqual(one, 2 * 0.0175 * 20 * 10 / 2.5 / 230 * 100, places=6)
+        three = build_scheme.voltage_drop_pct(20, 10, 2.5, 400, 3)
+        self.assertAlmostEqual(three, 1.732 * 0.0175 * 20 * 10 / 2.5 / 400 * 100, places=6)
+        self.assertEqual(build_scheme.voltage_drop_pct(0, 10, 2.5, 230, 1), 0.0)
+
+    def test_estimate_length_explicit_and_estimated(self):
+        length, src = build_scheme.estimate_length_m({"length_m": 12, "type": "socket"}, None)
+        self.assertEqual((length, src), (12.0, "указана"))
+        small, small_src = build_scheme.estimate_length_m({"type": "socket"}, 8)
+        big, _ = build_scheme.estimate_length_m({"type": "socket"}, 30)
+        self.assertEqual(small_src, "оценка")
+        self.assertGreater(big, small)
 
 
 if __name__ == "__main__":

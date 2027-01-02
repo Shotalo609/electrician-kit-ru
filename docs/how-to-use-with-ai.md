@@ -66,5 +66,10 @@
 1. Заполнить `examples/sample-house.json` (или новый файл) по вашим данным.
 2. Запустить `python scripts/build_scheme.py --input ... --out out`.
 3. Показать таблицу линий и отметить пункты `[ПРОВЕРИТЬ]`.
-4. При необходимости подготовить договор/смету через `scripts/new_project.py`.
+4. При необходимости подготовить единый комплект (документы + схема) одной командой:
+
+```bash
+python scripts/new_project.py --input examples/sample-order.json --scheme-input examples/sample-house.json --out out
+```
+
 5. После правок скриптов прогнать тесты: `python -m unittest discover -s tests`.
