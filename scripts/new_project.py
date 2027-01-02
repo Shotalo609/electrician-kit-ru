@@ -9,8 +9,12 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import re
+import sys
 from pathlib import Path
 from datetime import datetime
+
+from amount_words import rubles_in_words
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -50,7 +54,16 @@ def money(value: object) -> float:
         return 0.0
 
 
-def render_table(items: list[dict], keys: list[str]) -> str:
+def configure_stdout() -> None:
+    """UTF-8 для stdout/stderr: русский текст не ломается в консоли и пайпах."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+
+
+def render_table(items: list[dict]) -> str:
     headers = ["№", "Наименование", "Ед.", "Кол-во", "Цена, руб.", "Сумма, руб.", "Примечание"]
     lines = ["| " + " | ".join(headers) + " |", "|---|---|---:|---:|---:|---:|---|"]
     total = 0.0
@@ -70,11 +83,12 @@ def render_table(items: list[dict], keys: list[str]) -> str:
     return "\n".join(lines)
 
 
-def main() -> None:
+def main_with_args(argv: list[str] | None = None) -> Path:
+    configure_stdout()
     parser = argparse.ArgumentParser()
     parser.add_argument("--input", required=True, help="Путь к JSON с вводными")
     parser.add_argument("--out", default="out", help="Папка для результата")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     data = load_json(Path(args.input))
     out_root = Path(args.out)
@@ -95,13 +109,15 @@ def main() -> None:
         "[Адрес объекта]": ensure(obj.get("address")),
         "[Адрес]": ensure(obj.get("address")),
         "[ФИО заказчика]": ensure(client.get("name")),
-        "[Телефон]": ensure(client.get("phone")),
+        "[Телефон заказчика]": ensure(client.get("phone")),
         "[ФИО исполнителя]": ensure(executor.get("name")),
         "[ФИО/Название исполнителя]": ensure(executor.get("name")),
-        "[ФИО]": ensure(executor.get("name")),
+        "[ФИО ИП]": ensure(executor.get("name")),
         "[ИНН исполнителя]": ensure(executor.get("inn")),
         "[ИНН]": ensure(executor.get("inn")),
         "[ОГРНИП]": ensure(executor.get("ogrnip")),
+        "[Банк]": ensure(executor.get("bank")),
+        "[Расчётный счёт]": ensure(executor.get("account")),
         "[Телефон исполнителя]": ensure(executor.get("phone")),
         "[Дата]": ensure(data.get("date"), datetime.now().strftime("%Y-%m-%d")),
         "[Дата начала]": ensure(work.get("start_date")),
@@ -111,6 +127,9 @@ def main() -> None:
         "[Итоговая сумма цифрами]": ensure(work.get("total")),
         "[Сумма работ цифрами]": ensure(work.get("work_total")),
         "[Сумма материалов цифрами]": ensure(work.get("materials_total")),
+        "[Сумма работ прописью]": rubles_in_words(work.get("work_total")),
+        "[Сумма материалов прописью]": rubles_in_words(work.get("materials_total")),
+        "[Итоговая сумма прописью]": rubles_in_words(work.get("total")),
         "[Тип работ]": ensure(obj.get("type")),
     }
 
@@ -140,11 +159,11 @@ def main() -> None:
     est.append("")
     est.append("## Работы")
     est.append("")
-    est.append(render_table(works, []))
+    est.append(render_table(works))
     est.append("")
     est.append("## Материалы")
     est.append("")
-    est.append(render_table(materials, []))
+    est.append(render_table(materials))
     work_total = sum(money(i.get("qty")) * money(i.get("price")) for i in works)
     mat_total = sum(money(i.get("qty")) * money(i.get("price")) for i in materials)
     est.append("")
@@ -154,6 +173,30 @@ def main() -> None:
     est.append(f"- Материалы: {mat_total:g} руб.")
     est.append(f"- **ИТОГО: {(work_total + mat_total):g} руб.**")
     (order_dir / "estimate.md").write_text("\n".join(est) + "\n", encoding="utf-8")
+
+    # Act
+    act = (ROOT / "templates/contract/act-template.md").read_text(encoding="utf-8")
+    for k, v in replacements.items():
+        act = act.replace(k, v)
+    act_rows = [
+        "| № | Наименование работ | Ед. | Кол-во | Цена, руб. | Сумма, руб. |",
+        "|---|---|---:|---:|---:|---:|",
+    ]
+    for i, item in enumerate(works, 1):
+        qty = money(item.get("qty"))
+        price = money(item.get("price"))
+        act_rows.append(
+            f"| {i} | {ensure(item.get('name'), '[Позиция]')} | {ensure(item.get('unit'), 'шт')} | {qty:g} | {price:g} | {qty * price:g} |"
+        )
+    act_rows.append("")
+    act_rows.append(f"Итого: {work_total:g} руб.")
+    act = re.sub(
+        r"\| № \| Наименование работ.*?Итого: \[Сумма\] руб\.",
+        "\n".join(act_rows),
+        act,
+        flags=re.S,
+    )
+    (order_dir / "act.md").write_text(act, encoding="utf-8")
 
     # Panel spec
     panel = (ROOT / "templates/panel/panel-spec-template.md").read_text(encoding="utf-8")
@@ -180,6 +223,7 @@ def main() -> None:
 - contract.md — договор
 - checklist.md — анкета замера
 - estimate.md — смета
+- act.md — акт выполненных работ
 - panel-spec.md — спецификация щита
 
 ## Статус
@@ -194,6 +238,11 @@ def main() -> None:
     (order_dir / "input.json").write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     print(f"Создано: {order_dir}")
+    return order_dir
+
+
+def main() -> None:
+    main_with_args()
 
 
 if __name__ == "__main__":
